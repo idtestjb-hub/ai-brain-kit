@@ -11,7 +11,7 @@
     "optCheck": "  3  Check that everything works",
     "optConnect": "  4  Reconnect AI tools (after adding a skill or editing AGENTS.md)",
     "optHooks": "  5  Turn on shared hooks (installs Python if needed)",
-    "optUsage": "  6  Plan-usage warnings (on/off, this PC only)",
+    "optUsage": "  8  Plan-usage warnings (on/off, this PC only)",
     "usageWhy": "Optional: warn when your plan's usage limits (5-hour and weekly) get close, and have the assistant write a handoff before they run out. This PC only; needs a recent version of the assistant.",
     "usageAsk": "Turn on plan-usage warnings? (y/N, or type OFF to turn them off)",
     "usageLevels": "Warning levels in %, e.g. 80 90 95 (press Enter for 80 90 95)",
@@ -34,7 +34,11 @@
     "acceptWait": "Looking for machines waiting to join (up to 2 minutes)...",
     "failed": "That did not work. The message below says why; fix it and choose the option again.",
     "stopped": "Stopped. Nothing else was changed.",
-    "bye": "Done. You can close this window."
+    "bye": "Done. You can close this window.",
+    "optHelpers": "  6  Helper hooks (long sessions, handoffs, sub-agents, Python; this PC only)",
+    "optSkills": "  7  Add the kit's skills (keeps the ones you have)",
+    "helpersWhy": "Optional: four small checks. They warn when a session gets long, stop a handoff while background work is running, stop a sub-agent after 300 tool calls, and check Python files after an edit. This PC only.",
+    "helpersAsk": "Turn on all four? (y/N, or type OFF to turn them off)"
   },
   "vi": {
     "title": "{0} - cài đặt (bộ cài {1})",
@@ -48,7 +52,7 @@
     "optCheck": "  3  Kiểm tra mọi thứ có chạy đúng không",
     "optConnect": "  4  Nối lại các công cụ AI (sau khi thêm skill hoặc sửa AGENTS.md)",
     "optHooks": "  5  Bật hook dùng chung (tự cài Python nếu thiếu)",
-    "optUsage": "  6  Cảnh báo giới hạn dùng của gói (bật/tắt, chỉ máy này)",
+    "optUsage": "  8  Cảnh báo giới hạn dùng của gói (bật/tắt, chỉ máy này)",
     "usageWhy": "Tuỳ chọn: nhắc khi giới hạn dùng của gói (5 giờ, tuần) sắp hết, và để trợ lý viết bàn giao trước khi hết. Chỉ áp dụng cho máy này; cần bản trợ lý mới.",
     "usageAsk": "Bật cảnh báo giới hạn dùng? (c/K, hoặc gõ TAT để tắt)",
     "usageLevels": "Các mức cảnh báo theo %, ví dụ 80 90 95 (nhấn Enter để dùng 80 90 95)",
@@ -71,6 +75,10 @@
     "acceptWait": "Đang tìm máy đang chờ nối vào (tối đa 2 phút)...",
     "failed": "Chưa làm được. Lý do ở dòng dưới; sửa xong thì chọn lại mục đó.",
     "stopped": "Đã dừng. Không thay đổi gì thêm.",
-    "bye": "Xong. Bạn có thể đóng cửa sổ này."
+    "bye": "Xong. Bạn có thể đóng cửa sổ này.",
+    "optHelpers": "  6  Hook hỗ trợ (phiên dài, bàn giao, agent phụ, Python; chỉ máy này)",
+    "optSkills": "  7  Thêm skill của bộ cài (giữ nguyên skill bạn đang có)",
+    "helpersWhy": "Tuỳ chọn: bốn bước kiểm nhỏ. Nhắc khi phiên quá dài, chặn bàn giao khi còn việc nền, chặn agent phụ sau 300 lượt gọi công cụ, và kiểm file Python sau khi sửa. Chỉ áp dụng cho máy này.",
+    "helpersAsk": "Bật cả bốn? (c/K, hoặc gõ TAT để tắt)"
   }
 }

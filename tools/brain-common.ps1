@@ -198,7 +198,18 @@ function Invoke-St {
     }
     # Invoke-RestMethod emits a JSON array as one object; writing the variable unrolls it,
     # so callers get one item per folder/device and @(...) counts correctly.
-    $r = Invoke-RestMethod @a
+    # Syncthing restarts its API when its own settings change and cuts the call in progress. Reading, and setting a
+    # value to what it should be, can safely be sent again; other calls (such as shutdown) are sent once.
+    $again = $Method -in 'GET', 'PATCH', 'PUT' -or $Route -like '/rest/config/*'
+    for ($try = 1; ; $try++) {
+        try { $r = Invoke-RestMethod @a; break }
+        catch {
+            $resp = $null
+            if ($_.Exception.PSObject.Properties['Response']) { $resp = $_.Exception.Response }
+            if ($resp -or -not $again -or $try -ge 6) { throw }   # an answer, even an error, is final
+            Start-Sleep -Milliseconds (250 * $try)
+        }
+    }
     $r
 }
 

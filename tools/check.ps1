@@ -54,6 +54,16 @@ if (Test-Path -LiteralPath $settings) {
     $want = if (Test-Path -LiteralPath $man) { @((Get-Content -LiteralPath $man -Raw | ConvertFrom-Json).hooks).Count } else { 0 }
     Res ($n -eq $want) 'hooks registered' "$n of $want in manifest (run register-hooks.ps1 if different)"
 }
+# Optional helper hooks: only a hook that is switched on but has no file is a fault.
+$ohDir = ((Join-Path $P.State 'optional-hooks') -replace '\\', '/')
+$ohOn = @()
+if (Test-Path -LiteralPath $settings) {
+    $ohTxt = (Get-Content -LiteralPath $settings -Raw -Encoding UTF8) -replace '\\\\', '/'
+    $ohOn = @([regex]::Matches($ohTxt, [regex]::Escape("$ohDir/") + '([a-z_]+)\.py', 'IgnoreCase') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+}
+$ohGone = @($ohOn | Where-Object { -not (Test-Path -LiteralPath (Join-Path $ohDir "$_.py")) })
+if ($ohGone) { Res $false 'optional hooks' "file missing for $($ohGone -join ', ') (run optional-hooks.ps1 -On)" }
+else { Write-Host "INFO  optional hooks  $(if ($ohOn) { 'on: ' + ($ohOn -join ', ') } else { 'off (optional-hooks.ps1 -On)' })" }
 # Optional plan-usage warnings (only in editions that ship usage-guard.ps1).
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'usage-guard.ps1')) {
     $ugDir = Join-Path $P.State 'usage-guard'

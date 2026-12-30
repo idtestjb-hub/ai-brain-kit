@@ -1,0 +1,16 @@
+{
+  "_source": "Official API price list and plan page. Check them again before you rely on a report.",
+  "_checked": "2026-11-26",
+  "_rules": "USD per million tokens. Cache writes: 5 minutes = 1.25 x input, 1 hour = 2 x input. A key matches any model name that contains it; the longest match wins.",
+  "models": {
+    "fable-5-2":  {"input": 8.0,  "cache_read": 0.20, "output": 40.0},
+    "fable-5":    {"input": 10.0, "cache_read": 1.00, "output": 50.0},
+    "opus-5-5":   {"input": 4.0,  "cache_read": 0.20, "output": 20.0},
+    "opus-4-8":   {"input": 5.0,  "cache_read": 0.50, "output": 25.0},
+    "sonnet-5-5": {"input": 2.0,  "cache_read": 0.10, "output": 10.0},
+    "sonnet-4-6": {"input": 3.0,  "cache_read": 0.30, "output": 15.0},
+    "haiku-5-5":  {"input": 0.10, "cache_read": 0.01, "output": 0.50},
+    "haiku-4-5":  {"input": 1.0,  "cache_read": 0.10, "output": 5.0}
+  },
+  "plans_usd_month": {"Pro": 20, "Max": 100, "Ultra": 200}
+}

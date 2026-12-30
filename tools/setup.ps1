@@ -125,7 +125,7 @@ if (-not (Test-Path -LiteralPath $P.BrainJson)) {
 while ($true) {
     Write-Host ''
     Write-Host (T 'menuHave')
-    'optInvite', 'optAccept', 'optCheck', 'optConnect', 'optHooks' | ForEach-Object { Write-Host (T $_) }
+    'optInvite', 'optAccept', 'optCheck', 'optConnect', 'optHooks', 'optHelpers', 'optSkills' | ForEach-Object { Write-Host (T $_) }
     if ($HasUsageGuard) { Write-Host (T 'optUsage') }
     Write-Host (T 'optQuit')
     switch (Ask 'choose') {
@@ -134,7 +134,15 @@ while ($true) {
         '3' { Invoke-Tool 'check.ps1' | Out-Null }
         '4' { Invoke-Tool 'connect-clients.ps1' | Out-Null }
         '5' { Invoke-Tool 'register-hooks.ps1' @{ InstallPython = $true } | Out-Null }
-        '6' { if ($HasUsageGuard) { Invoke-Tool 'usage-guard.ps1' | Out-Null; Set-UsageGuard } else { Write-Host (T 'bye') -ForegroundColor Green; return } }
+        '6' {
+            Invoke-Tool 'optional-hooks.ps1' | Out-Null
+            Write-Host ''; Write-Host (T 'helpersWhy')
+            $ans = Ask 'helpersAsk'
+            if (IsYes $ans) { Invoke-Tool 'optional-hooks.ps1' @{ On = $true; InstallPython = $true } | Out-Null }
+            elseif ($ans -match '^(off|tat)$') { Invoke-Tool 'optional-hooks.ps1' @{ Off = $true } | Out-Null }
+        }
+        '7' { if ((Invoke-Tool 'install-skills.ps1') -and (Test-Path -LiteralPath $P.BrainJson)) { Invoke-Tool 'connect-clients.ps1' | Out-Null } }
+        '8' { if ($HasUsageGuard) { Invoke-Tool 'usage-guard.ps1' | Out-Null; Set-UsageGuard } else { Write-Host (T 'bye') -ForegroundColor Green; return } }
         default { Write-Host (T 'bye') -ForegroundColor Green; return }
     }
 }

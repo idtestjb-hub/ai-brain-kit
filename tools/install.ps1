@@ -14,6 +14,7 @@
   WorkFolder is the folder you usually open the assistant in. Its automatic memory becomes the shared memory.
   Safe to run again. It never syncs sign-ins, settings.json or conversation history.
   Advanced/test options: -HomeRoot, -GuiPort, -ListenPort, -PeerPort, -NoTask, -NoWinget, -WaitMinutes.
+  -NoSkills leaves the kit's skills out; install-skills.ps1 adds them later.
 #>
 param(
     [Parameter(Mandatory)][string]$WorkFolder,
@@ -28,6 +29,7 @@ param(
     [int]$WaitMinutes = 30,
     [switch]$NoTask,
     [switch]$NoWinget,
+    [switch]$NoSkills,
     [switch]$UsageGuard   # also turn on the optional plan-usage warnings (editions that ship usage-guard.ps1)
 )
 . (Join-Path $PSScriptRoot 'brain-common.ps1')
@@ -40,6 +42,9 @@ if ($Invite) {
     if ($PeerName -eq 'peer') { $PeerName = "brain-$($inv.PeerIp)" }
 }
 $Join = [bool]$PeerId
+$before = Read-BrainJson $P.BrainJson
+# Remembered, because a later run without an invite must not treat a joined machine as the first one.
+$Role = if ($Join) { 'joined' } elseif ($before -and $before.PSObject.Properties['role']) { [string]$before.role } elseif ($before) { 'unknown' } else { 'first' }
 function Step($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
 
 Step 'Check prerequisites'
@@ -59,6 +64,10 @@ if (-not $exe) {
     winget install -e --id Syncthing.Syncthing --source winget --scope user --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host
     $exe = Find-Syncthing
     if (-not $exe) { throw 'Syncthing install did not produce syncthing.exe.' }
+}
+$oldTools = Join-Path $P.Vault '_tools'
+if (-not $Join -and (Test-Path -LiteralPath $oldTools) -and -not (Test-Path -LiteralPath (Join-Path $oldTools 'edition.json')) -and @(Get-ChildItem -LiteralPath $oldTools -Force).Count) {
+    throw "This vault was not set up by this kit: $oldTools holds other tools. Nothing was changed. The vault may sync to other machines, so the kit does not write into it."
 }
 $MemoryDir = Get-MemoryDirFor -ConfigDir $P.Config -WorkFolder $WorkFolder
 Write-Host "Mode: $(if ($Join) {'join an existing brain'} else {'first machine'})"
@@ -182,7 +191,7 @@ foreach ($f in $folders) {
 
 Write-Utf8 $P.BrainJson ((@{
     workFolder = $WorkFolder; memoryDir = $MemoryDir; guiPort = $GuiPort; listenPort = $ListenPort
-    edition = $Ed.id; kitVersion = $Ed.version
+    edition = $Ed.id; kitVersion = $Ed.version; role = $Role
 } | ConvertTo-Json))
 "installed $(Get-Date -Format s)" | Set-Content -LiteralPath $marker -Encoding UTF8
 
@@ -198,6 +207,16 @@ if (-not $NoTask) {
             Write-Host "  Could not set the sign-in task: $($_.Exception.Message)" -ForegroundColor Yellow
             Write-Host '  The install goes on. Afterwards run repair-task.ps1; it shows what to do.' -ForegroundColor Yellow
         }
+    }
+}
+
+if (-not $NoSkills -and (Test-Path -LiteralPath (Join-Path $Kit 'skills\README.md'))) {
+    if ($Role -eq 'first') {
+        Step 'Add the kit''s skills (your own skills are kept)'
+        & (Join-Path $PSScriptRoot 'install-skills.ps1') -HomeRoot $HomeRoot -OnlyNew
+    } elseif ($Role -eq 'unknown') {
+        Write-Host "`
+This brain was set up by an older kit. To add the new skills, run install-skills.ps1 once, on one machine." -ForegroundColor Yellow
     }
 }
 

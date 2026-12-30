@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 (2026-12-30)
+
+- **The brain no longer starts empty.** The first machine gets 25 skills for coding, reviews, planning, design, diagrams, Power BI, writing, research, handoffs and usage reports. A skill you already have under the same name is never touched, a deleted one does not come back, and a machine that joins receives them by sync. `-NoSkills` leaves them out. If you set up with an older kit, run `install-skills.ps1` once, on one machine.
+- **Guides in the vault:** a working method, how to use skills, how to use shared knowledge, and 15 lessons learned. Your existing notes are kept; only missing files are added.
+- **Four optional helper hooks, off by default:** a warning when a session gets long, a stop on handing off while background work runs, a limit for sub-agents, and a check of edited Python files. Turn them on per machine with `optional-hooks.ps1 -On`, in Setup, or with `brain.py optional-hooks --on` on a Mac.
+- Syncthing restarts its own API when its settings change, which could cut off a call of the installer ("the response ended prematurely"). Such calls are now sent again.
+- `install.ps1` stops, and changes nothing, when the vault already holds tools from another setup.
+- Third-party skills are copied unchanged at a fixed version and keep their own licenses: see `THIRD-PARTY-NOTICES.md`.
+- In the Setup menu, plan-usage warnings moved from 6 to 8.
+
 ## 1.3.3 (2026-12-30)
 
 - **Sync no longer stops silently after a Syncthing upgrade.** An upgrade through winget can remove the program file that the sign-in task starts, so sync stopped after the next restart. `check.ps1` now reports a task whose program is gone or that is turned off, and the new `repair-task.ps1` fixes it (`-DryRun` shows the change first; if Windows refuses, it prints what to run as administrator).

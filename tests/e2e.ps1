@@ -73,7 +73,16 @@ $vault = $cfg.vaultName
 $realSync = Test-Path "$env:USERPROFILE\Sync"
 
 try {
-    # 1. first machine
+    # 0. a vault that something else set up is left alone
+    $C = "$T\C"; New-Item -ItemType Directory "$C\work", "$C\$vault\_tools" -Force | Out-Null
+    Set-Content "$C\$vault\_tools\mine.ps1" 'TEST DATA'
+    $out = Run 'install.ps1' @{ WorkFolder = "$C\work"; HomeRoot = $C; GuiPort = $A.Gui; ListenPort = $A.Listen; NoTask = $true; NoWinget = $true }
+    Ok ($out -match 'not set up by this kit' -and -not (Test-Path "$C\.claude") -and @(Get-ChildItem $C -Recurse -File -Force).Count -eq 1) 'C: a vault with other tools is refused, nothing written'
+
+    # 1. first machine, which already has a skill of its own under a kit name
+    New-Item -ItemType Directory "$($A.Home)\.claude\skills\tdd" -Force | Out-Null
+    Set-Content "$($A.Home)\.claude\skills\tdd\SKILL.md" 'TEST DATA my own tdd skill'
+    $ownHash = (Get-FileHash "$($A.Home)\.claude\skills\tdd\SKILL.md").Hash
     $out = Run 'install.ps1' @{ WorkFolder = "$($A.Home)\work"; HomeRoot = $A.Home; GuiPort = $A.Gui; ListenPort = $A.Listen; NoTask = $true; NoWinget = $true }
     Ok (Test-Path "$($A.Home)\$vault\AGENTS.md") 'A: vault created from templates'
     Ok (Test-Path "$($A.Home)\.claude\CLAUDE.md") 'A: CLAUDE.md template laid down'
@@ -84,6 +93,18 @@ try {
     Ok (-not $opt.relaysEnabled -and -not $opt.globalAnnounceEnabled -and ($opt.listenAddresses -join ',') -eq "tcp://${ts}:$($A.Listen)") 'A: Tailscale-only options'
     Ok (@(Api $A '/rest/config/folders').Count -eq 3) 'A: exactly three folders (no default folder)'
 
+    # 1b. skills
+    $kitSkills = @(Get-ChildItem (Join-Path (Split-Path $Kit -Parent) 'skills') -Directory | ForEach-Object Name)
+    $skA = "$($A.Home)\.claude\skills"
+    Ok ($kitSkills.Count -gt 20 -and -not @($kitSkills | Where-Object { -not (Test-Path "$skA\$_\SKILL.md") })) "A: all $($kitSkills.Count) kit skills are there"
+    Ok ($out -match 'kept your own: tdd' -and @(Get-ChildItem "$skA\tdd" -Recurse -File).Count -eq 1 -and (Get-FileHash "$skA\tdd\SKILL.md").Hash -eq $ownHash) 'A: own skill with a kit name is untouched and listed'
+    Remove-Item "$skA\research" -Recurse -Force
+    Add-Content "$skA\code-review\SKILL.md" 'TEST DATA my change'
+    $out = Run 'install.ps1' @{ WorkFolder = "$($A.Home)\work"; HomeRoot = $A.Home; GuiPort = $A.Gui; ListenPort = $A.Listen; NoTask = $true; NoWinget = $true }
+    Ok (-not (Test-Path "$skA\research") -and (Get-Content "$skA\code-review\SKILL.md" -Raw) -match 'my change') 'A: a second install keeps edits and does not bring back a deleted skill'
+    $out = Run 'install-skills.ps1' @{ HomeRoot = $A.Home; Name = 'research' }
+    Ok (Test-Path "$skA\research\SKILL.md") 'A: install-skills.ps1 adds one skill on request'
+
     # 2. A gives an invite code, the second machine joins with it, then A accepts it
     $out = Run 'invite.ps1' @{ HomeRoot = $A.Home; NoQr = $true; PassThru = $true }
     $code = @($out -split "`r?`n" | Where-Object { $_ -match '^AIB1-' } | Select-Object -Last 1)[0]
@@ -91,6 +112,8 @@ try {
     New-Item -ItemType Directory "$($B.Home)\.claude\rules" -Force | Out-Null
     Set-Content "$($B.Home)\.claude\CLAUDE.md" 'B own old instructions'
     $out = Run 'install.ps1' @{ WorkFolder = "$($B.Home)\work"; HomeRoot = $B.Home; GuiPort = $B.Gui; ListenPort = $B.Listen; Invite = $code; NoTask = $true; NoWinget = $true; WaitMinutes = 0 }
+    Ok ($out -match 'Device ID of this machine' -and (Test-Path "$($B.Home)\$($cfg.stateDirName)\brain.json")) 'B: the join ran to the end'
+    Ok (-not (Test-Path "$($B.Home)\.claude\skills\code-review")) 'B: joining does not install skills (they come by sync)'
     $bk = Get-ChildItem "$($B.Home)\$($cfg.stateDirName)-backup" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
     Ok ($bk -and (Test-Path "$($bk.FullName)\CLAUDE.md")) 'B: own CLAUDE.md moved to backup before join'
     Ok (@(Api $B '/rest/config/devices' | Where-Object { $_.deviceID -eq $idA }).Count -eq 1) 'B: invite code decoded to A''s Device ID'
@@ -104,6 +127,13 @@ try {
     Ok ((Get-Content "$($B.Home)\.claude\CLAUDE.md" -Raw) -notmatch 'B own old') 'B: CLAUDE.md is the shared one, no conflict copy'
     $out = Run 'connect-clients.ps1' @{ HomeRoot = $B.Home }
     Ok ((LinkType "$($B.Home)\$vault\memory") -eq 'Junction') 'B: vault junctions after connect-clients'
+
+    Ok (WaitFor { Test-Path "$($B.Home)\.claude\skills\code-review\SKILL.md" } 120) 'B: skills arrive by sync'
+    # the same machine again, without the invite: still a joined machine
+    $out = Run 'install.ps1' @{ WorkFolder = "$($B.Home)\work"; HomeRoot = $B.Home; GuiPort = $B.Gui; ListenPort = $B.Listen; NoTask = $true; NoWinget = $true }
+    Ok ((Get-Content "$($B.Home)\$($cfg.stateDirName)\brain.json" -Raw | ConvertFrom-Json).role -eq 'joined' -and $out -notmatch 'skill\(s\)' -and -not (Test-Path "$($B.Home)\$($cfg.stateDirName)\skills-offered.txt")) 'B: installing again without the invite adds no skills'
+    $out = Run 'install-skills.ps1' @{ HomeRoot = $B.Home }
+    Ok ($out -match 'arrive by sync') 'B: install-skills.ps1 explains why it stops on a joined machine'
 
     # 2b. dry run, GitHub Copilot and Cursor
     New-Item -ItemType Directory "$($B.Home)\.copilot", "$($B.Home)\.cursor", "$($B.Home)\.claude\skills\demo-skill" -Force | Out-Null
@@ -163,6 +193,27 @@ except SyntaxError as e:
     Ok ($pm -match 'Home server') 'B: personal memory hook prints the local index'
     Ok (WaitFor { -not (Test-Path "$($A.Home)\.claude\personal-memory") } 5) 'personal memory stays on B'
 
+    # 4a. optional helper hooks: off after install, on for this machine only
+    $oh = "$($B.Home)\$($cfg.stateDirName)\optional-hooks"; $sB = "$($B.Home)\.claude\settings.json"
+    $out = Run 'check.ps1' @{ HomeRoot = $B.Home }
+    Ok ($out -match 'INFO\s+optional hooks\s+off' -and -not (Test-Path $oh)) 'B: optional hooks are off after the install'
+    $was = Get-Content $sB -Raw
+    $out = Run 'optional-hooks.ps1' @{ HomeRoot = $B.Home; On = $true; DryRun = $true }
+    Ok ($out -match 'DRY RUN' -and (Get-Content $sB -Raw) -eq $was -and -not (Test-Path $oh)) 'B: optional-hooks -On -DryRun changes nothing'
+    $out = Run 'optional-hooks.ps1' @{ HomeRoot = $B.Home; On = $true }
+    $out = Run 'optional-hooks.ps1' @{ HomeRoot = $B.Home; On = $true }
+    $s = Get-Content $sB -Raw | ConvertFrom-Json
+    Ok ($s.hooks.UserPromptSubmit.Count -eq 2 -and @($s.hooks.PreToolUse).Count -eq 1 -and $s.hooks.PostToolUse.Count -eq 2 -and $s.hooks.SessionStart.Count -eq 1) 'B: optional-hooks -On twice registers four, keeps the shared ones'
+    $out = Run 'check.ps1' @{ HomeRoot = $B.Home }
+    Ok ($out -match 'INFO\s+optional hooks\s+on: context_guard, handoff_guard, py_syntax_check, subagent_turn_guard' -and $out -match 'PASS\s+hooks registered') 'B: check.ps1 lists the hooks that are on'
+    $ohCmd = @($s.hooks.PostToolUse | ForEach-Object { $_.hooks } | Where-Object { $_.command -match 'optional-hooks' })[0].command
+    $null = $payload | cmd /c $ohCmd 2>&1
+    Ok ($LASTEXITCODE -eq 2) 'B: the registered optional hook runs'
+    Ok (-not (Test-Path "$($A.Home)\$($cfg.stateDirName)\optional-hooks") -and -not (Test-Path "$($A.Home)\.claude\hooks\context_guard.py")) 'A: optional hooks stay on B'
+    $out = Run 'optional-hooks.ps1' @{ HomeRoot = $B.Home; Off = $true }
+    $s = Get-Content $sB -Raw | ConvertFrom-Json
+    Ok (-not $s.hooks.PSObject.Properties['UserPromptSubmit'] -and $s.hooks.PostToolUse.Count -eq 1 -and $s.hooks.SessionStart.Count -eq 1) 'B: optional-hooks -Off removes only its own entries'
+
     # 4b. handoff format in the templates (both editions)
     $agentsA = Get-Content "$($A.Home)\$vault\AGENTS.md" -Raw -Encoding UTF8
     $claudeA = Get-Content "$($A.Home)\.claude\CLAUDE.md" -Raw -Encoding UTF8
@@ -215,6 +266,16 @@ except SyntaxError as e:
         $out = Run 'check.ps1' @{ HomeRoot = $B.Home }
         Ok ($out -notmatch 'usage warnings') "${Edition}: check.ps1 does not mention usage warnings"
     }
+
+    # 4d. a call that loses its connection is sent again
+    $fl = "$T\flaky.txt"; $py = (Get-Command python).Source
+    $srv = Start-Process $py -ArgumentList '-B', "`"$PSScriptRoot\flaky_server.py`"" -RedirectStandardOutput $fl -WindowStyle Hidden -PassThru
+    $null = WaitFor { (Test-Path $fl) -and (Get-Content $fl -Raw) } 15
+    $port = ([string](Get-Content $fl -Raw)).Trim()
+    Set-Content "$T\retry.ps1" ". '$Kit\brain-common.ps1'; `$script:StKey = 'x'; `$script:StGui = 'http://127.0.0.1:$port'; (Invoke-St PATCH '/rest/config/gui' @{ a = 1 }).myID"
+    $out = & $Shell -NoProfile -ExecutionPolicy Bypass -File "$T\retry.ps1" 2>&1 | Out-String; $script:lastOut = $out
+    Ok ($out.Trim() -eq 'ok') 'a call cut off by a Syncthing restart is sent again'
+    if (-not $srv.HasExited) { $srv.Kill() }
 
     # 5. check
     $out = Run 'check.ps1' @{ HomeRoot = $A.Home }

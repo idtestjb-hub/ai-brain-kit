@@ -6,9 +6,11 @@ The kit gives your AI coding assistants (the one that keeps its settings in `~/.
 - the automatic memory of your main work folder;
 - a notes vault (`~/AI Brain`) you can open in Obsidian or any editor.
 
+It does not start empty: 25 skills, a working method, guides for using skills and shared knowledge, and lessons learned come with it (see [What is in the brain](#what-is-in-the-brain-when-you-start)).
+
 Everything syncs with **Syncthing, only over your own Tailscale network**: no cloud storage, no public relays. Sign-ins, `settings.json` and conversation history never sync.
 
-> Windows 10/11. macOS support is **experimental** (see [macOS](#macos-experimental)): it has passed tests against Windows machines but not yet on a real Mac.
+> Windows 10/11. macOS support is **experimental** (see [macOS](#macos-experimental)): it was tested on one Mac (Apple silicon, macOS 15) paired with Windows machines.
 
 ## What you need on every machine
 
@@ -50,6 +52,23 @@ After the first install the tools also live in `~\AI Brain\_tools`. The installe
 
 To keep syncing while one machine is off, invite and accept so that every machine is paired with every other one.
 
+## What is in the brain when you start
+
+**Skills.** The first machine gets the skills in `skills/` ([list](skills/README.md)); the others receive them by sync. A skill you already have under the same name is kept as it is, and a skill you delete does not come back. Leave them all out with `install.ps1 -NoSkills`. Set up with an older kit? Unzip the new one and run `tools\install-skills.ps1` once, on one machine (`-DryRun` lists what it would add, `-Name tdd,dax` adds only those).
+
+Most skills are other people's work, copied unchanged at a fixed version with their license: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The kit's MIT license does not cover them. Skills are instructions your assistant follows, and some include scripts, so read a skill before you rely on it.
+
+**Guides**, in `~/AI Brain/knowledge/`:
+
+| Note | Helps you |
+|---|---|
+| `Working method.md` | give work to an assistant and check what comes back |
+| `Using skills.md` | pick the right skill, or none |
+| `Using shared knowledge.md` | decide what to write where, and what to read first |
+| `Lessons learned.md` | avoid mistakes that cost others a day |
+
+They are yours to change. An existing vault keeps its own files; only missing ones are added when you run `install.ps1` from the new kit again.
+
 ## macOS (experimental)
 
 Needs Python 3 (`python3 --version` in Terminal; macOS offers to install it if missing) and Tailscale signed in to the same account as your other machines.
@@ -60,7 +79,7 @@ Needs Python 3 (`python3 --version` in Terminal; macOS offers to install it if m
    Joining an existing brain: get an invite code from a machine that has it (Setup > Invite on Windows, or `python3 tools/mac/brain.py invite` on a Mac), then:
    `python3 tools/mac/brain.py install --work-folder ~/Work --invite AIB1-...`
    and accept it on the inviting machine.
-4. Check: `python3 tools/mac/brain.py check`. Other commands: `invite`, `accept`, `connect-clients`, `register-hooks`, `usage-guard`.
+4. Check: `python3 tools/mac/brain.py check`. Other commands: `invite`, `accept`, `connect-clients`, `register-hooks`, `optional-hooks`, `install-skills`, `usage-guard`.
 
 The Mac installer downloads the official Syncthing release from Syncthing's GitHub page, verifies its SHA-256 checksum, keeps it in `~/.ai-brain/bin`, and starts it at login with a LaunchAgent.
 
@@ -75,6 +94,21 @@ The hooks and the list sync; each machine's `settings.json` does not. So on **ev
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\AI Brain\_tools\register-hooks.ps1" -InstallPython
 ```
 Run it again whenever `hooks.json` changes. Add `-PersonalMemory` on machines where you also want notes that stay on that machine only (`~/.claude/personal-memory/`).
+
+### Helper hooks that come with the kit (off by default)
+
+| Hook | What it does |
+|---|---|
+| `context_guard` | warns at 30%, 50% and 70% of the session's context, and asks for a handoff from 50% |
+| `handoff_guard` | stops a `handoff` while this session still has background work running (`handoff!` goes ahead anyway) |
+| `subagent_turn_guard` | stops a sub-agent after 300 tool calls, so it reports instead of going in circles |
+| `py_syntax_check` | checks a Python file right after the assistant edits it |
+
+Turn them on per machine in Setup (**Helper hooks**) or with:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\AI Brain\_tools\optional-hooks.ps1" -On
+```
+Add names to choose (`-On context_guard,handoff_guard`), `-Off` to turn them off, nothing for the status. On a Mac: `python3 tools/mac/brain.py optional-hooks --on`. They need Python 3, stay on this machine, and `settings.json` is backed up first. If your model's context is not 1,000,000 tokens, set the environment variable `BRAIN_CONTEXT_WINDOW`.
 
 ## 4b. Plan-usage warnings (optional, off by default)
 

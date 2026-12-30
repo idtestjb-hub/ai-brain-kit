@@ -9,6 +9,7 @@
 3. **Memory:** `~/AI Brain/memory/MEMORY.md` is the index; each line points to one note in the same folder. Notes can be stale: check files and paths before relying on them.
 4. **Handoffs:** when the user continues earlier work, read the newest matching file in `~/AI Brain/handoffs/`.
 5. **Skills:** `~/AI Brain/config/skills/<name>/SKILL.md`. When a task matches a skill, read it and follow it.
+6. **Working method:** `~/AI Brain/knowledge/Working method.md` before a larger task, and `Lessons learned.md` in the same folder before you delete, move or overwrite files.
 
 ## Where things live
 

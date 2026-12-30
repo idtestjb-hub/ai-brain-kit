@@ -40,9 +40,11 @@ jobs:
         run: python3 -B tools/mac/brain.py selftest
       - name: brain.py help for every command
         run: |
-          for c in install invite accept add-peer check connect-clients register-hooks usage-guard; do
+          for c in install invite accept add-peer check connect-clients register-hooks optional-hooks install-skills usage-guard; do
             python3 -B tools/mac/brain.py "$c" --help > /dev/null
           done
+      - name: skills and optional hooks on an empty home folder
+        run: python3 -B tests/skills_hooks.py
 
   e2e:
     name: two-machine test (${{ matrix.shell }})

@@ -5,13 +5,14 @@ connect-clients, register-hooks, check). Python 3.8+, standard library only.
 
   python3 brain.py install --work-folder ~/Work                    first machine
   python3 brain.py install --work-folder ~/Work --invite AIB1-...  join an existing brain
-  python3 brain.py invite | accept | add-peer | connect-clients | register-hooks | usage-guard | check
+  python3 brain.py invite | accept | add-peer | connect-clients | register-hooks | optional-hooks | install-skills | usage-guard | check
 Test options: --home-root DIR, and for install --gui-port --listen-port --no-service --syncthing --wait-minutes.
 """
 import argparse
 import base64
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -320,11 +321,20 @@ class St(object):
             data = json.dumps(body).encode('utf-8')
             headers['Content-Type'] = 'application/json; charset=utf-8'
         req = urllib.request.Request(self.base + route, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-        except urllib.error.HTTPError as e:
-            raise BrainError('Syncthing %s %s failed: %s %s' % (method, route, e.code, e.read()[:200]))
+        # Syncthing restarts its API when its own settings change and cuts the call in progress. Reading, and setting
+        # a value to what it should be, can safely be sent again; other calls (such as shutdown) are sent once.
+        tries = 6 if method in ('GET', 'PATCH', 'PUT') or route.startswith('/rest/config/') else 1
+        for n in range(1, tries + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    raw = r.read()
+                break
+            except urllib.error.HTTPError as e:
+                raise BrainError('Syncthing %s %s failed: %s %s' % (method, route, e.code, e.read()[:200]))
+            except (OSError, http.client.HTTPException) as e:
+                if n == tries:
+                    raise BrainError('Syncthing does not answer (%s %s): %s' % (method, route, e))
+                time.sleep(0.25 * n)
         return json.loads(raw.decode('utf-8')) if raw.strip() else None
 
     def my_id(self):
@@ -563,6 +573,9 @@ def cmd_install(a):
         inv = decode_invite(ed, a.invite)
         peer_id, peer_ip, peer_port = inv['id'], inv['ip'], inv['port']
     join = bool(peer_id)
+    before = read_brain_json(P.brain_json)
+    # Remembered, because a later run without an invite must not treat a joined machine as the first one.
+    role = 'joined' if join else (before.get('role', 'unknown') if before else 'first')
     step('Check prerequisites')
     if not os.path.isdir(work):
         raise BrainError('WorkFolder does not exist: %s\nUse the folder you already open your AI assistant in. '
@@ -573,6 +586,10 @@ def cmd_install(a):
             raise BrainError('PeerId is not a Syncthing Device ID.')
         if not (peer_ip and TS_RX.match(peer_ip)):
             raise BrainError("PeerIp must be the other machine's Tailscale IPv4 address (100.x.y.z).")
+    old_tools = os.path.join(P.vault, '_tools')
+    if not join and os.path.isdir(old_tools) and os.listdir(old_tools) and not os.path.isfile(os.path.join(old_tools, 'edition.json')):
+        raise BrainError('This vault was not set up by this kit: %s holds other tools. Nothing was changed. The vault may '
+                         'sync to other machines, so the kit does not write into it.' % old_tools)
     exe = find_syncthing(P, a.syncthing)
     mem = memory_dir_for(P.config, work)
     print('Mode: %s' % ('join an existing brain' if join else 'first machine'))
@@ -693,8 +710,15 @@ def cmd_install(a):
 
     write_utf8(P.brain_json, json.dumps({
         'workFolder': work, 'memoryDir': mem, 'guiPort': a.gui_port, 'listenPort': a.listen_port,
-        'edition': ed['id'], 'kitVersion': ed['version']}, indent=2))
+        'edition': ed['id'], 'kitVersion': ed['version'], 'role': role}, indent=2))
     write_utf8(marker, 'installed %s\n' % now('%Y-%m-%dT%H:%M:%S'))
+
+    if not a.no_skills and os.path.isfile(os.path.join(skills_src(), 'README.md')):
+        if role == 'first':
+            step("Add the kit's skills (your own skills are kept)")
+            install_skills(P, only_new=True)
+        elif role == 'unknown':
+            print('\nThis brain was set up by an older kit. To add the new skills, run install-skills once, on one machine.')
 
     cc = argparse.Namespace(home_root=a.home_root, dry_run=False)
     if not join:
@@ -746,6 +770,66 @@ def cmd_install(a):
     except Exception:  # noqa: BLE001
         pass
     print('To add another machine: run install there with --invite <code of this machine>, then run accept here.')
+
+
+# ---- skills and optional hooks -----------------------------------------------------------------
+
+def skills_src():
+    return os.path.join(os.path.dirname(tools_dir()), 'skills')
+
+
+def install_skills(P, names=(), dry=False, only_new=False):
+    """Copy the kit's skills, whole folders only. A skill that exists under the same name is never touched."""
+    src, dst = skills_src(), os.path.join(P.config, 'skills')
+    if not os.path.isfile(os.path.join(src, 'README.md')):
+        raise BrainError('No skills next to these tools. Run this from the downloaded kit folder.')
+    have = sorted(n for n in os.listdir(src) if os.path.isdir(os.path.join(src, n)))
+    unknown = [n for n in names if n not in have]
+    if unknown:
+        raise BrainError('Not in this kit: %s. See skills/README.md.' % ', '.join(unknown))
+    seen_file = os.path.join(P.state, 'skills-offered.txt')
+    seen = set(read_text(seen_file).split()) if os.path.isfile(seen_file) else set()
+    new, kept = [], []
+    for n in have:
+        if (names and n not in names) or (only_new and n in seen):
+            continue
+        to = os.path.join(dst, n)
+        if os.path.lexists(to):
+            kept.append(n)
+            continue
+        if not dry:
+            os.makedirs(dst, exist_ok=True)
+            os.makedirs(P.state, exist_ok=True)
+            tmp = os.path.join(P.state, 'skill-copy-' + n)
+            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.copytree(os.path.join(src, n), tmp)
+            shutil.move(tmp, to)
+        new.append(n)
+    if not dry and (new or kept):
+        write_utf8(seen_file, '\n'.join(sorted(seen | set(new) | set(kept))) + '\n')
+    print('  %s %d skill(s)%s' % ('would add' if dry else 'added', len(new), ': ' + ', '.join(new) if new else ''))
+    if kept:
+        print('  kept your own: ' + ', '.join(kept))
+
+
+def cmd_install_skills(a):
+    P = Paths(a.home_root)
+    B = read_brain_json(P.brain_json)
+    if B and B.get('role') == 'joined' and not a.force:
+        print('This machine joined a brain, so its skills arrive by sync. Run this on the first machine, or add --force.')
+        return
+    install_skills(P, [n for x in a.name for n in x.split(',') if n], a.dry_run)
+
+
+def cmd_optional_hooks(a):
+    P = Paths(a.home_root)
+    args = [sys.executable, '-B', os.path.join(tools_dir(), 'optional_hooks.py'), '--config', P.config,
+            '--state', P.state, '--lang', P.ed['language']]
+    if a.on or a.off:
+        args += ['--on' if a.on else '--off'] + a.name
+    if a.dry_run:
+        args.append('--dry-run')
+    return subprocess.run(args).returncode
 
 
 # ---- connect-clients --------------------------------------------------------------------------
@@ -1124,6 +1208,7 @@ def build_parser():
     p.add_argument('--gui-port', type=int, default=8384)
     p.add_argument('--listen-port', type=int, default=22000)
     p.add_argument('--no-service', action='store_true')
+    p.add_argument('--no-skills', action='store_true', help="leave the kit's skills out")
     p.add_argument('--syncthing')
     p.add_argument('--wait-minutes', type=int, default=30)
     p.add_argument('--usage-guard', action='store_true', help='also turn on plan-usage warnings (if this edition has them)')
@@ -1143,6 +1228,15 @@ def build_parser():
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--personal-memory', action='store_true')
     p.add_argument('--settings-path')
+    p = sp('optional-hooks', cmd_optional_hooks, 'helper hooks on/off for this machine (no option: status)')
+    p.add_argument('name', nargs='*')
+    p.add_argument('--on', action='store_true')
+    p.add_argument('--off', action='store_true')
+    p.add_argument('--dry-run', action='store_true')
+    p = sp('install-skills', cmd_install_skills, "copy the kit's skills; yours are kept")
+    p.add_argument('name', nargs='*')
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--force', action='store_true')
     p = sp('usage-guard', cmd_usage_guard, 'optional plan-usage warnings on/off for this machine (no option: status)')
     p.add_argument('--on', action='store_true')
     p.add_argument('--off', action='store_true')
