@@ -4,14 +4,15 @@
   its own Syncthing instance and ports, so the real brain is never touched. Needs Tailscale signed in,
   Syncthing installed and Python 3. Tests a built kit: the source repo's dist\ (run build.ps1 first),
   or any kit folder given with -Kit (the kit ships this file in tests\, so -Kit . works from its root).
-    pwsh -File tests\e2e.ps1 [-Edition public] [-WorkRoot C:\ZWork\kit-e2e] [-Keep]
+    pwsh -File tests\e2e.ps1 [-Edition public] [-WorkRoot C:\Temp\kit-e2e] [-Keep]
     pwsh -File tests\e2e.ps1 -Kit . -Shell powershell
 #>
 param(
     [string]$Edition = 'public',
     [string]$Kit,      # a built kit folder (holds tools\ and templates\); its edition.json sets the edition
-    [string]$WorkRoot = 'C:\ZWork\kit-e2e',
+    [string]$WorkRoot = 'C:\Temp\kit-e2e',
     [ValidateSet('pwsh', 'powershell')][string]$Shell = 'powershell',   # end users run Windows PowerShell 5.1
+    [int]$PortOffset = 0,   # lets two runs share one computer
     [switch]$Keep
 )
 $ErrorActionPreference = 'Stop'
@@ -26,8 +27,8 @@ if ($Kit) {
 }
 if (-not (Test-Path $Kit)) { throw "Build first: $Kit missing" }
 $T = Join-Path $WorkRoot (Get-Date -Format 'yyyyMMdd-HHmmss')
-$A = @{ Name = 'A'; Home = "$T\A"; Gui = 18384; Listen = 22101 }
-$B = @{ Name = 'B'; Home = "$T\B"; Gui = 18385; Listen = 22102 }
+$A = @{ Name = 'A'; Home = "$T\A"; Gui = 18384 + $PortOffset; Listen = 22101 + $PortOffset }
+$B = @{ Name = 'B'; Home = "$T\B"; Gui = 18385 + $PortOffset; Listen = 22102 + $PortOffset }
 foreach ($m in $A, $B) { New-Item -ItemType Directory "$($m.Home)\work" -Force | Out-Null }
 $env:TEMP = "$WorkRoot\tmp"; $env:TMP = $env:TEMP; New-Item -ItemType Directory $env:TEMP -Force | Out-Null
 $ts = (& tailscale ip -4 | Select-Object -First 1).Trim()
@@ -224,6 +225,34 @@ except SyntaxError as e:
     $out = Run 'check.ps1' @{ HomeRoot = $B.Home }; Ok ($out -match 'All checks passed') "B: check.ps1 passes"
     if ($out -notmatch 'All checks passed') { Write-Host $out }
 
+    # 5b. the sign-in task, with a throwaway task name (never the real one)
+    $tk = "$T\kit-task"; Copy-Item $Kit $tk -Recurse
+    $te = Get-Content "$tk\edition.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $te.taskName = "Kit test $([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    [IO.File]::WriteAllText("$tk\edition.json", ($te | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    $realKit = $Kit; $Kit = $tk; $script:testTask = $te.taskName
+    $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
+    Ok ($out -match 'INFO\s+start at sign-in\s+no task') 'A: check.ps1 says there is no sign-in task'
+    $stA = "$($A.Home)\$($cfg.stateDirName)\syncthing"
+    $gone = New-ScheduledTaskAction -Execute "$T\gone\syncthing.exe" -Argument "serve --home=`"$stA`""
+    Register-ScheduledTask -TaskName $te.taskName -Action $gone | Out-Null
+    $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
+    Ok ($out -match 'FAIL\s+start at sign-in\s+the program it starts is gone') 'A: check.ps1 flags a task whose program is gone'
+    $out = Run 'repair-task.ps1' @{ HomeRoot = $A.Home; DryRun = $true }
+    Ok ($out -match 'DRY RUN' -and (Get-ScheduledTask $te.taskName).Actions[0].Execute -like '*gone*') 'A: repair-task -DryRun changes nothing'
+    $out = Run 'repair-task.ps1' @{ HomeRoot = $A.Home; NoStart = $true }
+    $ta = (Get-ScheduledTask $te.taskName).Actions[0]
+    Ok ((Test-Path $ta.Execute) -and $ta.Arguments -match "gui-address=127\.0\.0\.1:$($A.Gui)") 'A: repair-task points the task at the real program'
+    Disable-ScheduledTask $te.taskName | Out-Null
+    $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
+    Ok ($out -match 'FAIL\s+start at sign-in\s+the task is turned off') 'A: check.ps1 flags a task that is turned off'
+    $out = Run 'repair-task.ps1' @{ HomeRoot = $A.Home; NoStart = $true }
+    $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
+    Ok ($out -match 'PASS\s+start at sign-in') 'A: check.ps1 passes after the repair'
+    $out = Run 'repair-task.ps1' @{ HomeRoot = $B.Home; NoStart = $true }
+    Ok ($out -match 'starts another brain' -and (Get-ScheduledTask $te.taskName).Actions[0].Arguments -match "$($A.Gui)") "B: repair-task leaves another brain's task alone"
+    $Kit = $realKit
+
     # 6. move B's data to another root, then sync again
     $out = Run 'move-data.ps1' @{ HomeRoot = $B.Home; DataRoot = "$T\B-data"; AppNames = @('no-such-app') }
     Ok ($out -match 'Done\. Old copies') 'B: move-data finished'
@@ -237,6 +266,7 @@ except SyntaxError as e:
 }
 catch { $fails++; Write-Host "ERROR: $_" -ForegroundColor Red; Write-Host $_.ScriptStackTrace; Show-LastOutput }
 finally {
+    if ($script:testTask) { Unregister-ScheduledTask -TaskName $script:testTask -Confirm:$false -ErrorAction SilentlyContinue }
     foreach ($m in $A, $B) { try { Api $m '/rest/system/shutdown' 'POST' | Out-Null } catch { } }
     Start-Sleep 3
     Ok ((Test-Path "$env:USERPROFILE\Sync") -eq $realSync) 'no default Sync folder created in the real profile'

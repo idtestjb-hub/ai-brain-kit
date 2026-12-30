@@ -89,11 +89,19 @@ function Get-TailscaleIp {
     return $ip
 }
 
+function Test-FileOpens {
+    # True only when the file can really be read: Test-Path is also true for a link whose target is gone.
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    try { $f = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete'); $f.Close(); return $true } catch { return $false }
+}
+
 function Find-Syncthing {
-    $exe = (Get-Command syncthing -ErrorAction SilentlyContinue).Source
+    $exe = (Get-Command syncthing -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if (-not (Test-FileOpens $exe)) { $exe = $null }
     if (-not $exe) {
         $link = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\syncthing.exe'
-        if (Test-Path -LiteralPath $link) { $exe = $link }
+        if (Test-FileOpens $link) { $exe = $link }
     }
     if (-not $exe) {
         $pk = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
@@ -102,6 +110,59 @@ function Find-Syncthing {
             Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
     }
     return $exe
+}
+
+# ---- sign-in task ---------------------------------------------------------------
+
+function Get-ServeArguments {
+    param([Parameter(Mandatory)]$P, [int]$GuiPort = 8384)
+    return @('serve', '--no-browser', '--no-console', "--home=`"$($P.StHome)`"", "--gui-address=127.0.0.1:$GuiPort")
+}
+
+function Get-BrainTask {
+    # State of the sign-in task that starts this brain's Syncthing. Problem is empty when all is well.
+    param([Parameter(Mandatory)]$P)
+    $r = [pscustomobject]@{ Exists = $false; Ours = $false; Exe = ''; Problem = '' }
+    $t = Get-ScheduledTask -TaskName $P.Edition.taskName -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $t) { return $r }
+    $r.Exists = $true
+    $a = @($t.Actions)[0]
+    # A task with the same name may start another brain (another profile folder): leave that one alone.
+    $r.Ours = [bool]([string]$a.Arguments).ToLowerInvariant().Contains($P.StHome.ToLowerInvariant())
+    $r.Exe = [Environment]::ExpandEnvironmentVariables(([string]$a.Execute).Trim('"'))
+    if (-not $r.Ours) { return $r }
+    if (-not (Test-FileOpens $r.Exe)) { $r.Problem = "the program it starts is gone: $($r.Exe)" }
+    elseif ($t.State -eq 'Disabled') { $r.Problem = 'the task is turned off' }
+    return $r
+}
+
+function Set-BrainTask {
+    # Creates or repairs the sign-in task. Throws when Windows refuses.
+    param([Parameter(Mandatory)]$P, [Parameter(Mandatory)][string]$Exe, [int]$GuiPort = 8384)
+    $name = $P.Edition.taskName
+    $act = New-ScheduledTaskAction -Execute $Exe -Argument ((Get-ServeArguments $P $GuiPort) -join ' ')
+    if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+        Set-ScheduledTask -TaskName $name -Action $act -ErrorAction Stop | Out-Null
+        Enable-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
+        return 'updated'
+    }
+    $trg = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $name -Action $act -Trigger $trg -Settings $set -Description "$($P.Edition.vaultName): sync over Tailscale" -ErrorAction Stop | Out-Null
+    return 'created'
+}
+
+function Wait-SyncthingLock {
+    # Syncthing answers "stopped" before it lets go of its files; copying them earlier can fail half-way.
+    param([Parameter(Mandatory)][string]$StHome, [int]$Seconds = 30)
+    $lock = Join-Path $StHome 'syncthing.lock'
+    $end = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
+        if (-not (Test-Path -LiteralPath $lock)) { return $true }
+        try { $f = [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None'); $f.Close(); return $true } catch { }
+        if ((Get-Date) -ge $end) { return $false }
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 function Find-Python {

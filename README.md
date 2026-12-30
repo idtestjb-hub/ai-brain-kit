@@ -101,6 +101,8 @@ The real folders move to the new drive; junctions with the same names stay in yo
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\AI Brain\_tools\check.ps1"
 ```
 
+If it reports a problem with **start at sign-in**, run `repair-task.ps1` from the same folder (`-DryRun` first shows what it would change).
+
 ## Tests (for anyone changing the kit)
 
 Every push and pull request on GitHub runs the tests in `.github/workflows/tests.yml`: quick checks of every script in Windows PowerShell 5.1 and PowerShell 7, the macOS tool's self-test, and a full install of two machines that pair, sync and switch the optional parts on and off. The GitHub runner has no Tailscale, so `tests/ci-prepare.ps1` gives it a stand-in address; that script only runs on GitHub.

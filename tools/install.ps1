@@ -124,7 +124,7 @@ Write-Utf8 (Join-Path $P.Vault '.stignore') (Get-VaultIgnore $Ed)
 Step 'Start a dedicated Syncthing instance'
 $env:STNODEFAULTFOLDER = '1'
 if (-not (Test-Path -LiteralPath (Join-Path $P.StHome 'config.xml'))) { & $exe generate "--home=$($P.StHome)" | Out-Null }
-$serveArgs = @('serve', '--no-browser', '--no-console', "--home=`"$($P.StHome)`"", "--gui-address=127.0.0.1:$GuiPort")
+$serveArgs = Get-ServeArguments $P $GuiPort
 if (-not (Test-StGui -GuiPort $GuiPort)) {
     Start-Process -FilePath $exe -ArgumentList $serveArgs -WindowStyle Hidden -WorkingDirectory $P.StHome
     for ($i = 0; $i -lt 30 -and -not (Test-StGui -GuiPort $GuiPort); $i++) { Start-Sleep 1 }
@@ -188,15 +188,16 @@ Write-Utf8 $P.BrainJson ((@{
 
 if (-not $NoTask) {
     Step 'Start Syncthing at sign-in'
-    $argLine = ($serveArgs -join ' ')
-    $act = New-ScheduledTaskAction -Execute $exe -Argument $argLine
-    $old = Get-ScheduledTask -TaskName $Ed.taskName -ErrorAction SilentlyContinue
-    if ($old) { Set-ScheduledTask -TaskName $Ed.taskName -Action $act | Out-Null; Write-Host "  updated task $($Ed.taskName)" }
-    else {
-        $trg = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-        $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName $Ed.taskName -Action $act -Trigger $trg -Settings $set -Description "$($Ed.vaultName): sync over Tailscale" | Out-Null
-        Write-Host "  created task $($Ed.taskName)"
+    $task = Get-BrainTask $P
+    if ($task.Exists -and -not $task.Ours) {
+        Write-Host "  The task $($Ed.taskName) starts another brain; left as it is." -ForegroundColor Yellow
+    } else {
+        # A refused task must not stop the install half-way: the brain works, it only does not start by itself.
+        try { Write-Host "  $(Set-BrainTask $P $exe $GuiPort) task $($Ed.taskName)" }
+        catch {
+            Write-Host "  Could not set the sign-in task: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host '  The install goes on. Afterwards run repair-task.ps1; it shows what to do.' -ForegroundColor Yellow
+        }
     }
 }
 

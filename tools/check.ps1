@@ -42,6 +42,10 @@ try {
     }
 } catch { Res $false 'syncthing' $_.Exception.Message }
 
+$task = Get-BrainTask $P
+if (-not $task.Exists -or -not $task.Ours) { Write-Host "INFO  start at sign-in  no task for this brain (repair-task.ps1 creates it)" }
+else { Res (-not $task.Problem) 'start at sign-in' $(if ($task.Problem) { "$($task.Problem) (run repair-task.ps1)" } else { $task.Exe }) }
+
 $settings = Join-Path $P.Config 'settings.json'
 if (Test-Path -LiteralPath $settings) {
     $txt = Get-Content -LiteralPath $settings -Raw

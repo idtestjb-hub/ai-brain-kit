@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.3 (2026-12-30)
+
+- **Sync no longer stops silently after a Syncthing upgrade.** An upgrade through winget can remove the program file that the sign-in task starts, so sync stopped after the next restart. `check.ps1` now reports a task whose program is gone or that is turned off, and the new `repair-task.ps1` fixes it (`-DryRun` shows the change first; if Windows refuses, it prints what to run as administrator).
+- `install.ps1` finishes even when Windows does not let it set the sign-in task, and tells you what to do.
+- `move-data.ps1` waits until Syncthing has let go of its files before copying them.
+
 ## 1.3.2 (2026-11-17)
 
 - When a step of the two-machine test fails, the test now prints what the kit command said, so a failure on GitHub can be traced without rerunning it on your PC. A missing folder link is reported as a failed check instead of stopping the whole test.

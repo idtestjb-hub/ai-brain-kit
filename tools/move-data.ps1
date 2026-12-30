@@ -100,8 +100,7 @@ foreach ($f in $folders) {
 Invoke-St POST '/rest/system/shutdown' | Out-Null
 $deadline = (Get-Date).AddSeconds(30)
 while ((Test-StGui -GuiPort $port) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-Start-Sleep 2
-if (Test-StGui -GuiPort $port) { throw 'Syncthing did not stop within 30 seconds; nothing was renamed. Stop it and run again.' }
+if ((Test-StGui -GuiPort $port) -or -not (Wait-SyncthingLock $P.StHome 60)) { throw 'Syncthing did not stop in time; nothing was renamed. Stop it and run again.' }
 Copy-Tree $P.State (Join-Path $DataRoot $Ed.stateDirName)
 Write-Host "  copied $($P.State) -> $(Join-Path $DataRoot $Ed.stateDirName)"
 
