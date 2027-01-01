@@ -11,6 +11,8 @@ The kit's own license (`LICENSE`) covers the kit, not these skills. Each one kee
 | dax | https://github.com/data-goblin/power-bi-agentic-development | `144c6d509ffa` | GPL-3.0 | none |
 | diagnosing-bugs | https://github.com/mattpocock/skills | `321658273cb1` | MIT | none |
 | diagram-design | https://github.com/cathrynlavery/diagram-design | `2d263993cc18` | MIT | none |
+| emil-design-eng | https://github.com/emilkowalski/skills | `3ee2f065beba` | MIT | none |
+| improve-animations | https://github.com/emilkowalski/skills | `3ee2f065beba` | MIT | none |
 | line-art-animation | https://github.com/JDhruv14/line-art-animation | `c43d698913cf` | MIT | none |
 | openspec-apply-change | https://github.com/Fission-AI/OpenSpec | `836442866134` | MIT | none |
 | openspec-archive-change | https://github.com/Fission-AI/OpenSpec | `836442866134` | MIT | none |

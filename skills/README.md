@@ -12,7 +12,9 @@
 | `delegate-task` | Giving a small task to another assistant and checking it | kit |
 | `diagnosing-bugs` | Finding the cause of a hard bug | MIT |
 | `diagram-design` | Drawing diagrams as HTML/SVG | MIT |
+| `emil-design-eng` | Adding motion and small finishing details to a screen | MIT |
 | `handoff` | Closing a long session so a new one can go on | kit |
+| `improve-animations` | Reviewing and fixing motion that already exists | MIT |
 | `line-art-animation` | Line-art animation in SVG | MIT |
 | `mirror-check` | Holding your own way of working against an outside source | kit |
 | `openspec-apply-change` | Doing the tasks of an OpenSpec change | MIT |

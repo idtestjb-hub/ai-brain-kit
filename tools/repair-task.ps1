@@ -2,6 +2,7 @@
 .SYNOPSIS
   Repairs the task that starts Syncthing when you sign in. Use it when check.ps1 reports "start at sign-in".
   A Syncthing upgrade can remove the program file the task points at; sync then stops after the next restart.
+  It also lets the task run on battery power, which Windows does not do by default.
     repair-task.ps1 -DryRun     # show what would change, change nothing
     repair-task.ps1
 #>
@@ -17,10 +18,11 @@ if (-not $exe) { throw 'Syncthing is not installed. Run install.ps1 again.' }
 
 $t = Get-BrainTask $P
 if ($t.Exists -and -not $t.Ours) { throw "The task $name starts another brain; left as it is." }
-if ($t.Exists -and -not $t.Problem) { Write-Host "The task $name is fine: $($t.Exe)" -ForegroundColor Green }
+if ($t.Exists -and -not $t.Problem -and -not $t.Battery) { Write-Host "The task $name is fine: $($t.Exe)" -ForegroundColor Green }
 else {
-    Write-Host $(if ($t.Exists) { "Problem: $($t.Problem)" } else { "There is no task $name yet." }) -ForegroundColor Yellow
-    if ($DryRun) { Write-Host "DRY RUN: would set the task $name to start $exe"; return }
+    $why = @($t.Problem, $(if ($t.Battery) { 'the task does not run on battery power' })) | Where-Object { $_ }
+    Write-Host $(if ($t.Exists) { "Problem: $($why -join '; ')" } else { "There is no task $name yet." }) -ForegroundColor Yellow
+    if ($DryRun) { Write-Host "DRY RUN: would set the task $name to start $exe, on battery power too"; return }
     try { Write-Host "$(Set-BrainTask $P $exe $port) task $name -> $exe" -ForegroundColor Green }
     catch {
         Write-Host "Windows refused: $($_.Exception.Message)" -ForegroundColor Red

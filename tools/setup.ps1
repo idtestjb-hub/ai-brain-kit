@@ -88,6 +88,22 @@ function Set-UsageGuard {
     } elseif ($ans -match '^(off|tat)$') { Invoke-Tool 'usage-guard.ps1' @{ Off = $true } | Out-Null }
 }
 
+function Show-Peers {
+    try {
+        Connect-SyncthingApi -StHome $P.StHome -GuiPort ([int](Read-BrainJson $P.BrainJson).guiPort)
+        Get-BrainPeers | ForEach-Object { Write-Host "  - $($_.name)" }
+    } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+}
+function Move-Machine([string]$Step) {
+    Write-Host ''; Write-Host (T 'moveWhy'); Write-Host ''
+    Show-Peers
+    $peer = Ask $(if ($Step -eq 'Export') { 'moveOutName' } else { 'moveInName' })
+    if (-not $peer) { return }
+    $a = @{ PeerName = $peer; InstallPython = $true }; $a[$Step] = $true
+    Write-Host (T 'moveLook')
+    if ((Invoke-Tool 'move-machine.ps1' ($a + @{ DryRun = $true })) -and (IsYes (Ask 'moveGo'))) { Invoke-Tool 'move-machine.ps1' $a | Out-Null }
+}
+
 function Read-Invite {
     while ($true) {
         $c = Ask 'pasteCode'
@@ -127,6 +143,7 @@ while ($true) {
     Write-Host (T 'menuHave')
     'optInvite', 'optAccept', 'optCheck', 'optConnect', 'optHooks', 'optHelpers', 'optSkills' | ForEach-Object { Write-Host (T $_) }
     if ($HasUsageGuard) { Write-Host (T 'optUsage') }
+    'optRemove', 'optMoveOut', 'optMoveIn', 'optMoveClean', 'optRetire' | ForEach-Object { Write-Host (T $_) }
     Write-Host (T 'optQuit')
     switch (Ask 'choose') {
         '1' { Invoke-Tool 'invite.ps1' | Out-Null }
@@ -142,7 +159,12 @@ while ($true) {
             elseif ($ans -match '^(off|tat)$') { Invoke-Tool 'optional-hooks.ps1' @{ Off = $true } | Out-Null }
         }
         '7' { if ((Invoke-Tool 'install-skills.ps1') -and (Test-Path -LiteralPath $P.BrainJson)) { Invoke-Tool 'connect-clients.ps1' | Out-Null } }
-        '8' { if ($HasUsageGuard) { Invoke-Tool 'usage-guard.ps1' | Out-Null; Set-UsageGuard } else { Write-Host (T 'bye') -ForegroundColor Green; return } }
+        '8' { if ($HasUsageGuard) { Invoke-Tool 'usage-guard.ps1' | Out-Null; Set-UsageGuard } }
+        '9' { Invoke-Tool 'remove-peer.ps1' | Out-Null }
+        '10' { Move-Machine 'Export' }
+        '11' { Move-Machine 'Import' }
+        '12' { Invoke-Tool 'move-machine.ps1' @{ Cleanup = $true } | Out-Null }
+        '13' { Write-Host ''; Write-Host (T 'retireWhy'); Invoke-Tool 'retire.ps1' | Out-Null }
         default { Write-Host (T 'bye') -ForegroundColor Green; return }
     }
 }

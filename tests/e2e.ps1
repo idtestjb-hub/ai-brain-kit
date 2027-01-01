@@ -287,7 +287,7 @@ except SyntaxError as e:
     if ($out -notmatch 'All checks passed') { Write-Host $out }
 
     # 5b. the sign-in task, with a throwaway task name (never the real one)
-    $tk = "$T\kit-task"; Copy-Item $Kit $tk -Recurse
+    $tk = "$T\kit-task\tools"; Copy-Item $Kit $tk -Recurse; Copy-Item (Join-Path (Split-Path $Kit) 'templates') "$T\kit-task\templates" -Recurse
     $te = Get-Content "$tk\edition.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $te.taskName = "Kit test $([guid]::NewGuid().ToString('N').Substring(0, 8))"
     [IO.File]::WriteAllText("$tk\edition.json", ($te | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
@@ -299,11 +299,26 @@ except SyntaxError as e:
     Register-ScheduledTask -TaskName $te.taskName -Action $gone | Out-Null
     $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
     Ok ($out -match 'FAIL\s+start at sign-in\s+the program it starts is gone') 'A: check.ps1 flags a task whose program is gone'
+    Ok ($out -match 'WARN\s+start at sign-in\s+on battery power') 'A: check.ps1 warns about a task that does not run on battery'
     $out = Run 'repair-task.ps1' @{ HomeRoot = $A.Home; DryRun = $true }
     Ok ($out -match 'DRY RUN' -and (Get-ScheduledTask $te.taskName).Actions[0].Execute -like '*gone*') 'A: repair-task -DryRun changes nothing'
     $out = Run 'repair-task.ps1' @{ HomeRoot = $A.Home; NoStart = $true }
     $ta = (Get-ScheduledTask $te.taskName).Actions[0]
     Ok ((Test-Path $ta.Execute) -and $ta.Arguments -match "gui-address=127\.0\.0\.1:$($A.Gui)") 'A: repair-task points the task at the real program'
+    function OnBattery { $q = (Get-ScheduledTask $te.taskName).Settings; -not $q.DisallowStartIfOnBatteries -and -not $q.StopIfGoingOnBatteries }
+    Ok (OnBattery) 'A: repair-task lets the task run on battery'
+    # a task that works but still has Windows' default battery settings: a warning, repaired alone and by a new install
+    $dflt = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::FromHours(7))
+    Set-ScheduledTask -TaskName $te.taskName -Settings $dflt | Out-Null
+    $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
+    Ok ($out -match 'WARN\s+start at sign-in' -and $out -match 'PASS\s+start at sign-in' -and $out -match 'All checks passed') 'A: battery alone is a warning, not a failure'
+    $out = Run 'repair-task.ps1' @{ HomeRoot = $A.Home; NoStart = $true }
+    Ok ((OnBattery) -and (Get-ScheduledTask $te.taskName).Settings.ExecutionTimeLimit -eq 'PT7H') 'A: repair-task fixes battery alone, keeps other settings'
+    Set-ScheduledTask -TaskName $te.taskName -Settings (New-ScheduledTaskSettingsSet) | Out-Null
+    $out = Run 'install.ps1' @{ WorkFolder = "$($A.Home)\work"; HomeRoot = $A.Home; GuiPort = $A.Gui; ListenPort = $A.Listen; NoWinget = $true; NoSkills = $true }
+    Ok ((OnBattery) -and $out -match 'updated task') 'A: running install again fixes the battery settings of an old task'
+    $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
+    Ok ($out -notmatch 'WARN\s+start at sign-in') 'A: no battery warning after the repair'
     Disable-ScheduledTask $te.taskName | Out-Null
     $out = Run 'check.ps1' @{ HomeRoot = $A.Home }
     Ok ($out -match 'FAIL\s+start at sign-in\s+the task is turned off') 'A: check.ps1 flags a task that is turned off'
@@ -324,6 +339,64 @@ except SyntaxError as e:
     Ok (WaitFor { Test-Path "$T\B-data\$vault\knowledge\after-move.md" } 90) 'A -> B after move: still syncing'
     $out = Run 'check.ps1' @{ HomeRoot = $B.Home }; Ok ($out -match 'All checks passed') 'B: check.ps1 passes after move'
     if ($out -notmatch 'All checks passed') { Write-Host $out }
+
+    # 6b. move to a new machine over Syncthing (tests\move_test.py covers what is packed and merged)
+    $nameB = @(Api $A '/rest/config/devices' | Where-Object { $_.deviceID -eq $idB })[0].name
+    $nameA = @(Api $B '/rest/config/devices' | Where-Object { $_.deviceID -eq $idA })[0].name
+    $chatDir = "$($A.Home)\.claude\projects\" + ("$($A.Home)\work\sub" -replace '[^A-Za-z0-9]', '-')
+    New-Item -ItemType Directory $chatDir -Force | Out-Null
+    [IO.File]::WriteAllText("$chatDir\old-chat.jsonl", (@{ cwd = "$($A.Home)\work\sub"; t = 'TEST DATA' } | ConvertTo-Json -Compress) + "`n")
+    $pack = "$($A.Home)\$($cfg.stateDirName)-move"
+    $out = Run 'move-machine.ps1' @{ HomeRoot = $A.Home; Export = $true; PeerName = $nameB; DryRun = $true }
+    Ok ($out -match 'DRY RUN' -and -not (Test-Path $pack)) 'A: move-machine -Export -DryRun writes nothing'
+    $out = Run 'move-machine.ps1' @{ HomeRoot = $A.Home; Export = $true; PeerName = $nameB }
+    Ok ((Test-Path "$pack\manifest.json") -and @(Api $A '/rest/config/folders' | Where-Object { $_.id -eq 'ai-move' -and $_.type -eq 'sendonly' }).Count -eq 1) 'A: move-machine -Export packs and shares the package'
+    $out = Run 'move-machine.ps1' @{ HomeRoot = $B.Home; Import = $true; PeerName = $nameA; WaitMinutes = 3 }
+    $got = @(Get-ChildItem "$T\B-data\.claude\projects" -Recurse -Filter 'old-chat.jsonl')
+    Ok ($got.Count -eq 1 -and (Get-Content $got[0].FullName -Raw | ConvertFrom-Json).cwd -eq "$($B.Home)\work\sub") 'B: move-machine -Import receives it over Tailscale and rewrites the paths'
+    $out = (Run 'move-machine.ps1' @{ HomeRoot = $B.Home; Cleanup = $true }) + (Run 'move-machine.ps1' @{ HomeRoot = $A.Home; Cleanup = $true })
+    # Syncthing may hold the empty folder a little longer (checked again at the end); nothing may be left in it.
+    Ok (-not @(Get-ChildItem $pack, "$($B.Home)\$($cfg.stateDirName)-move" -Recurse -Force -ErrorAction SilentlyContinue) -and @(Api $A '/rest/config/folders').Count -eq 3 -and @(Api $B '/rest/config/folders').Count -eq 3) 'A and B: move-machine -Cleanup removes the package and the share'
+
+    # 7. take B out of the brain, then clean B up. Nothing may disappear on A.
+    $history = "$($B.Home)\.claude\projects\some-project\chat.jsonl"
+    New-Item -ItemType Directory (Split-Path $history) -Force | Out-Null; Set-Content $history '{"TEST":"DATA"}'
+    $out = Run 'register-hooks.ps1' @{ HomeRoot = $B.Home }
+    function Snap { @(Get-ChildItem "$($A.Home)\$vault", "$($A.Home)\.claude" -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\\.st(folder|versions)\\' } | ForEach-Object { "$($_.FullName)|$($_.Length)" } | Sort-Object) -join "`n" }
+    $snapA = Snap
+    $bName = @(Api $A '/rest/config/devices' | Where-Object { $_.deviceID -eq $idB })[0].name
+    $out = Run 'remove-peer.ps1' @{ HomeRoot = $A.Home; PeerName = $bName; DryRun = $true }
+    Ok ($out -match 'DRY RUN' -and @(Api $A '/rest/config/devices').Count -eq 2) 'A: remove-peer -DryRun changes nothing'
+    $out = Run 'remove-peer.ps1' @{ HomeRoot = $A.Home; PeerName = 'no-such-machine'; Yes = $true }
+    Ok ($out -match 'No paired machine' -and @(Api $A '/rest/config/devices').Count -eq 2) 'A: remove-peer refuses an unknown name'
+    $out = Run 'retire.ps1' @{ HomeRoot = $B.Home; DeleteLocalCopy = $true; Yes = $true }
+    Ok ($out -match 'still paired' -and (Test-Path "$T\B-data\$vault\AGENTS.md") -and (Api $B '/rest/system/status').myID) 'B: retire -DeleteLocalCopy refuses while B is paired'
+    $out = Run 'remove-peer.ps1' @{ HomeRoot = $A.Home; PeerName = $bName; Yes = $true }
+    Ok (@(Api $A '/rest/config/devices').Count -eq 1 -and -not @(Api $A '/rest/config/folders' | Where-Object { @($_.devices).Count -ne 1 })) 'A: remove-peer removes B and unshares all folders'
+    # Another program holds B's config.xml for 3 seconds, as a virus scanner can: the change must still be saved.
+    $confB = "$($B.Home)\$($cfg.stateDirName)\syncthing\config.xml"
+    Set-Content "$T\hold.ps1" "`$f = [IO.File]::Open('$confB', 'Open', 'Read', 'Read'); Set-Content '$T\held.txt' 1; Start-Sleep 3; `$f.Dispose()"
+    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$T\hold.ps1`"" -WindowStyle Hidden
+    Ok (WaitFor { Test-Path "$T\held.txt" } 20) 'B: config.xml is held by another program'
+    $out = Run 'remove-peer.ps1' @{ HomeRoot = $B.Home; All = $true; Yes = $true }
+    Ok (@(Api $B '/rest/config/devices').Count -eq 1) 'B: remove-peer -All unpairs B'
+    $out = Run 'retire.ps1' @{ HomeRoot = $B.Home; DryRun = $true; DeleteLocalCopy = $true }
+    Ok ($out -match 'DRY RUN' -and (Test-Path "$T\B-data\$vault\AGENTS.md") -and (Api $B '/rest/system/status').myID) 'B: retire -DryRun changes nothing'
+    $Kit = $tk   # the throwaway task belongs to A
+    $out = Run 'retire.ps1' @{ HomeRoot = $B.Home; Yes = $true }
+    $up = $true; try { $null = Api $B '/rest/system/status' } catch { $up = $false }
+    Ok (-not $up -and $out -match 'All files are still here' -and (Test-Path "$T\B-data\$vault\AGENTS.md")) 'B: retire stops Syncthing and keeps the files'
+    Ok ([bool](Get-ScheduledTask $te.taskName -ErrorAction SilentlyContinue)) 'B: retire leaves another brain''s task alone'
+    $out = Run 'retire.ps1' @{ HomeRoot = $B.Home; DeleteLocalCopy = $true; Yes = $true }
+    Ok ($out -match 'Deleted this machine' -and -not (Test-Path "$($B.Home)\$vault") -and -not (Test-Path "$T\B-data\$vault") -and -not (Test-Path "$T\B-data\.claude\rules") -and -not (Test-Path $memB) -and -not (Test-Path "$T\B-data\$($cfg.stateDirName)")) 'B: retire -DeleteLocalCopy deletes the copy, moved folders included'
+    Ok ((Test-Path $history) -and (Test-Path "$($B.Home)\.claude\settings.json") -and (Get-Content "$($B.Home)\.claude\settings.json" -Raw) -notmatch 'run_shared_hook') 'B: history and settings stay, the kit''s hooks are out of settings.json'
+    Api $A '/rest/db/scan' 'POST' | Out-Null; Start-Sleep 8
+    Ok ((Snap) -eq $snapA) 'A: every file is still there after B was deleted'
+    $out = Run 'retire.ps1' @{ HomeRoot = $A.Home; Yes = $true }
+    Ok (-not (Get-ScheduledTask $te.taskName -ErrorAction SilentlyContinue) -and (Snap) -eq $snapA) 'A: retire removes its own task, keeps the files'
+    $Kit = $realKit
+    $out = Run 'move-machine.ps1' @{ HomeRoot = $A.Home; Cleanup = $true }
+    Ok (-not (Test-Path $pack)) 'A: no package folder is left once Syncthing has stopped'
 }
 catch { $fails++; Write-Host "ERROR: $_" -ForegroundColor Red; Write-Host $_.ScriptStackTrace; Show-LastOutput }
 finally {

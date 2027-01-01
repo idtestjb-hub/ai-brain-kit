@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 (2027-01-01)
+
+- **Move to a new machine.** `move-machine.ps1` (or `brain.py move-export` and `move-import` on a Mac) takes along what the brain does not sync: conversation history, plugins, settings, scheduled tasks and the desktop app's session list. The package goes from the old machine to the new one over Tailscale. Paths are rewritten when your user name or work folder differs, what the new machine already has is kept, and replaced files are backed up. Sign-ins never travel. Try `-DryRun` first. It relies on how the assistant stores its data today, which is not officially documented. The Mac version has only been tested with made-up folders.
+- **Take a machine out of the brain:** `remove-peer.ps1` on the machines that stay, and `retire.ps1` on the one that leaves. Nothing is deleted unless you ask with `-DeleteLocalCopy`, and that refuses while the machine is still paired, because the deletion would reach every machine.
+- **Sync on battery power.** A sign-in task made with Windows' default settings did not start, or stopped, while a laptop ran on battery. `check.ps1` now warns about it, and `repair-task.ps1` or running `install.ps1` again fixes it.
+- Setup has five new choices, 9 to 13. The earlier numbers are the same.
+- **To update:** run `tools\install.ps1` from the new kit again on your first machine, with the same `-WorkFolder`; the other machines get the new scripts by sync. Or use `Setup.cmd` in the new folder.
+- **Two new skills for motion on screens:** `emil-design-eng` adds it, `improve-animations` reviews and fixes what is there. They arrive when you update as described above (set up before 1.4.0? Then run `install-skills.ps1` once, on one machine).
+- A settings change no longer fails when another program, such as a virus scanner, holds Syncthing's settings file for a moment. The kit tries again for a few seconds.
+- With several Python versions installed, the kit picks the newest one (it took 3.9 over 3.12).
+
 ## 1.4.0 (2026-12-30)
 
 - **The brain no longer starts empty.** The first machine gets 25 skills for coding, reviews, planning, design, diagrams, Power BI, writing, research, handoffs and usage reports. A skill you already have under the same name is never touched, a deleted one does not come back, and a machine that joins receives them by sync. `-NoSkills` leaves them out. If you set up with an older kit, run `install-skills.ps1` once, on one machine.

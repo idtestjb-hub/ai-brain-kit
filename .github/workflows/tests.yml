@@ -40,16 +40,20 @@ jobs:
         run: python3 -B tools/mac/brain.py selftest
       - name: brain.py help for every command
         run: |
-          for c in install invite accept add-peer check connect-clients register-hooks optional-hooks install-skills usage-guard; do
+          for c in install invite accept add-peer remove-peer retire check connect-clients register-hooks optional-hooks install-skills usage-guard move-export move-import move-cleanup; do
             python3 -B tools/mac/brain.py "$c" --help > /dev/null
           done
       - name: skills and optional hooks on an empty home folder
         run: python3 -B tests/skills_hooks.py
+      - name: move to a new machine, two made-up home folders
+        run: python3 -B tests/move_test.py
+      - name: the same with the Python that comes with macOS
+        run: /usr/bin/python3 -B tests/move_test.py
 
   e2e:
     name: two-machine test (${{ matrix.shell }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +66,6 @@ jobs:
       - name: Syncthing and a stand-in Tailscale address
         run: pwsh -NoProfile -File tests\ci-prepare.ps1
         shell: pwsh
-      - name: Install on two fake machines, sync, hooks, usage warnings, move data
+      - name: Install on two fake machines, sync, hooks, move data, move to a new machine, retire
         run: pwsh -NoProfile -File tests\e2e.ps1 -Kit . -Shell ${{ matrix.shell }} -WorkRoot "$env:RUNNER_TEMP\e2e"
         shell: pwsh

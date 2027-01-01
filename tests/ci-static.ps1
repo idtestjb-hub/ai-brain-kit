@@ -34,6 +34,8 @@ if ($py) {
 if ($py) {
     & $py -B (Join-Path $PSScriptRoot 'skills_hooks.py') --kit $Kit
     Ok ($LASTEXITCODE -eq 0) 'skills and optional hooks (skills_hooks.py)'
+    & $py -B (Join-Path $PSScriptRoot 'move_test.py') --kit $Kit
+    Ok ($LASTEXITCODE -eq 0) 'move to a new machine (move_test.py)'
 }
 $cmd = Join-Path $Kit 'Setup.cmd'
 if (Test-Path -LiteralPath $cmd) {

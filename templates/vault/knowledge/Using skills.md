@@ -16,6 +16,7 @@ A skill is a folder with instructions for one kind of task. The assistant sees o
 | review a change before merging | `code-review` |
 | plan a larger change, then build it | `openspec-explore`, `openspec-propose`, `openspec-apply-change`, `openspec-archive-change` |
 | design or check a screen | `ui-ux-pro-max`; `antialgorithm` first when you want fresh directions |
+| add motion, or fix motion that is there | `emil-design-eng` to add; `improve-animations` to review and fix |
 | draw a diagram | `diagram-design` |
 | write a measure or a query for Power BI | `dax`, `power-query` |
 | look something up in primary sources | `research` |

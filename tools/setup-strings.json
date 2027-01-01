@@ -38,7 +38,18 @@
     "optHelpers": "  6  Helper hooks (long sessions, handoffs, sub-agents, Python; this PC only)",
     "optSkills": "  7  Add the kit's skills (keeps the ones you have)",
     "helpersWhy": "Optional: four small checks. They warn when a session gets long, stop a handoff while background work is running, stop a sub-agent after 300 tool calls, and check Python files after an edit. This PC only.",
-    "helpersAsk": "Turn on all four? (y/N, or type OFF to turn them off)"
+    "helpersAsk": "Turn on all four? (y/N, or type OFF to turn them off)",
+    "optRemove": "  9  Take a machine out of the brain",
+    "optMoveOut": "  10 New PC, step 1: pack history and settings on this (old) PC",
+    "optMoveIn": "  11 New PC, step 2: receive them on this (new) PC",
+    "optMoveClean": "  12 New PC, step 3: delete the package (on both PCs, when all works)",
+    "optRetire": "  13 Retire this PC (stop syncing here; deletes nothing)",
+    "moveWhy": "Moves what does not sync: conversation history, plugins, settings, scheduled tasks and the app's session list. The new PC must have joined the brain already. Close the assistant first, also from the tray. The package holds whole conversations: it only travels over Tailscale. This is not an official feature of the assistant.",
+    "moveOutName": "Name of the new PC as listed above (Enter to stop)",
+    "moveInName": "Name of the old PC as listed above (Enter to stop)",
+    "moveLook": "First a look, without changing anything...",
+    "moveGo": "Go on? (y/N)",
+    "retireWhy": "Use this on the PC you stop using. First choose 9 on every other machine to take this one out. To also delete the copy on this PC, see \"retire\" in the README."
   },
   "vi": {
     "title": "{0} - cài đặt (bộ cài {1})",
@@ -79,6 +90,17 @@
     "optHelpers": "  6  Hook hỗ trợ (phiên dài, bàn giao, agent phụ, Python; chỉ máy này)",
     "optSkills": "  7  Thêm skill của bộ cài (giữ nguyên skill bạn đang có)",
     "helpersWhy": "Tuỳ chọn: bốn bước kiểm nhỏ. Nhắc khi phiên quá dài, chặn bàn giao khi còn việc nền, chặn agent phụ sau 300 lượt gọi công cụ, và kiểm file Python sau khi sửa. Chỉ áp dụng cho máy này.",
-    "helpersAsk": "Bật cả bốn? (c/K, hoặc gõ TAT để tắt)"
+    "helpersAsk": "Bật cả bốn? (c/K, hoặc gõ TAT để tắt)",
+    "optRemove": "  9  Gỡ một máy khỏi bộ não",
+    "optMoveOut": "  10 Đổi máy, bước 1: đóng gói lịch sử và cài đặt trên máy này (máy cũ)",
+    "optMoveIn": "  11 Đổi máy, bước 2: nhận gói trên máy này (máy mới)",
+    "optMoveClean": "  12 Đổi máy, bước 3: xóa gói (trên cả hai máy, khi mọi thứ đã ổn)",
+    "optRetire": "  13 Cho máy này nghỉ (dừng đồng bộ ở đây; không xóa gì)",
+    "moveWhy": "Chuyển những gì không đồng bộ: lịch sử hội thoại, plugin, cài đặt, việc theo lịch và danh sách phiên trong app. Máy mới phải nối vào bộ não trước. Đóng hẳn trợ lý, kể cả biểu tượng ở khay. Gói chứa toàn bộ hội thoại nên chỉ đi qua Tailscale. Đây không phải tính năng chính thức của trợ lý.",
+    "moveOutName": "Tên máy mới, như trong danh sách ở trên (nhấn Enter để dừng)",
+    "moveInName": "Tên máy cũ, như trong danh sách ở trên (nhấn Enter để dừng)",
+    "moveLook": "Xem trước, chưa thay đổi gì...",
+    "moveGo": "Làm tiếp? (c/K)",
+    "retireWhy": "Dùng trên máy bạn sắp ngừng dùng. Trước đó, chọn mục 9 trên mọi máy khác để gỡ máy này. Muốn xóa luôn bản sao trên máy này thì xem phần \"retire\" trong README."
   }
 }

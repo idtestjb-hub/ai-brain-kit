@@ -5,7 +5,8 @@ connect-clients, register-hooks, check). Python 3.8+, standard library only.
 
   python3 brain.py install --work-folder ~/Work                    first machine
   python3 brain.py install --work-folder ~/Work --invite AIB1-...  join an existing brain
-  python3 brain.py invite | accept | add-peer | connect-clients | register-hooks | optional-hooks | install-skills | usage-guard | check
+  python3 brain.py invite | accept | add-peer | remove-peer | retire | connect-clients | register-hooks | optional-hooks |
+                   install-skills | usage-guard | check | move-export | move-import | move-cleanup
 Test options: --home-root DIR, and for install --gui-port --listen-port --no-service --syncthing --wait-minutes.
 """
 import argparse
@@ -193,6 +194,15 @@ def set_link(path, target):
     print('  link   %s -> %s' % (path, target))
 
 
+def move(fn):
+    """The move to a new machine lives in one file for Windows and macOS; it is loaded only when used."""
+    def run(a):
+        sys.path.insert(0, tools_dir())
+        import move_machine
+        return getattr(move_machine, fn)(sys.modules[__name__], a)
+    return run
+
+
 # ---- Tailscale and Syncthing binaries ------------------------------------------------
 
 def get_tailscale_ip():
@@ -330,7 +340,10 @@ class St(object):
                     raw = r.read()
                 break
             except urllib.error.HTTPError as e:
-                raise BrainError('Syncthing %s %s failed: %s %s' % (method, route, e.code, e.read()[:200]))
+                # 500 on a settings change: another program held config.xml for a moment. Any other answer is final.
+                if e.code != 500 or not route.startswith('/rest/config/') or n == tries:
+                    raise BrainError('Syncthing %s %s failed: %s %s' % (method, route, e.code, e.read()[:200]))
+                time.sleep(0.25 * n)
             except (OSError, http.client.HTTPException) as e:
                 if n == tries:
                     raise BrainError('Syncthing does not answer (%s %s): %s' % (method, route, e))
@@ -495,6 +508,200 @@ def cmd_add_peer(a):
         print('Tailscale IP: %s' % get_tailscale_ip())
     except BrainError:
         pass
+
+
+def peers_of(st):
+    my = st.my_id()
+    return [d for d in st.call('GET', '/rest/config/devices') if d['deviceID'] != my]
+
+
+def remove_peer(st, peer_id):
+    """Stops sharing every folder with a device, then removes it. Files stay where they are."""
+    for f in st.call('GET', '/rest/config/folders'):
+        if peer_id in [d['deviceID'] for d in f['devices']]:
+            f['devices'] = [d for d in f['devices'] if d['deviceID'] != peer_id]
+            st.call('PUT', '/rest/config/folders/' + f['id'], f)
+    err = ''
+    try:
+        st.call('DELETE', '/rest/config/devices/' + peer_id)
+    except BrainError as e:  # a repeated call can answer "not found"; the check below decides
+        err = str(e)
+    if peer_id in [d['deviceID'] for d in st.call('GET', '/rest/config/devices')]:
+        raise BrainError('Syncthing did not remove the device. ' + err)
+
+
+def cmd_remove_peer(a):
+    P = Paths(a.home_root)
+    st, _, _ = connect_api(P)
+    peers = peers_of(st)
+    if not peers:
+        print('This machine is not paired with any other machine.')
+        return
+    print('Paired machines:')
+    for d in peers:
+        print('  %s  %s' % (d['name'], d['deviceID']))
+    name = a.peer_name
+    if not (a.all or name or a.peer_id):
+        name = input('Name of the machine to remove (Enter to stop): ').strip()
+        if not name:
+            print('Stopped. Nothing was changed.')
+            return
+    out = peers if a.all else [d for d in peers if (d['deviceID'] == a.peer_id if a.peer_id else d['name'].lower() == name.lower())]
+    if not out:
+        raise BrainError("No paired machine is called '%s'." % (a.peer_id or name))
+    if len(out) > 1 and not a.all:
+        raise BrainError("More than one machine is called '%s'. Use --peer-id." % name)
+    for d in out:
+        if a.dry_run:
+            print('DRY RUN: would stop syncing with %s' % d['name'])
+            continue
+        if not a.yes and input('Stop syncing with %s? [y/N] ' % d['name']).strip().lower() not in ('y', 'yes'):
+            print('Skipped.')
+            continue
+        remove_peer(st, d['deviceID'])
+        print('Removed %s. It keeps its own copy of the files.' % d['name'])
+    if a.dry_run:
+        return
+    left = peers_of(st)
+    if a.all:
+        print("Remove this machine on all the others too. Then 'retire' stops sync here.")
+    elif left:
+        print('Run the same on the machines that stay: %s.' % ', '.join(d['name'] for d in left))
+    print('The removed machine may show up again when you accept machines, while its Syncthing runs: do not accept it.')
+
+
+def remove_tree(path):
+    """Deletes a file or folder. Links are removed, never followed (one level is resolved for the path itself)."""
+    if is_link(path):
+        real = link_target(path)
+        remove_link(path)
+        path = real
+    if not os.path.isdir(path):
+        if os.path.lexists(path):
+            os.remove(path)
+        return
+    for e in list(os.scandir(path)):
+        if is_link(e.path):
+            remove_link(e.path)
+        elif e.is_dir(follow_symlinks=False):
+            remove_tree(e.path)
+        else:
+            os.remove(e.path)
+    os.rmdir(path)
+
+
+def cmd_retire(a):
+    P = Paths(a.home_root)
+    B = read_brain_json(P.brain_json)
+    if not B:
+        raise BrainError('This machine has no brain.')
+    port = int(B.get('guiPort') or 8384)
+    me = device_id_from_cert(P.st_home)
+    conf = ET.parse(os.path.join(P.st_home, 'config.xml')).getroot()
+    paired = [d.get('name') or d.get('id') for d in conf.findall('device') if d.get('id') != me]
+    if a.delete_local_copy and paired:
+        raise BrainError('This machine is still paired with: %s. Nothing was changed. Deleting now could delete the brain on '
+                         'every machine. Remove this machine on each of them, then run remove-peer --all here, then this again.'
+                         % ', '.join(paired))
+    items = []
+    if a.delete_local_copy:
+        mem = os.path.normpath(B['memoryDir'])
+        proj = os.path.join(P.config, 'projects')
+        if os.path.dirname(os.path.dirname(mem)) != proj or os.path.basename(mem) != 'memory':
+            raise BrainError('Unexpected memory folder: %s. Nothing was changed.' % mem)
+        items = [P.vault, mem] + [os.path.join(P.config, n) for n in (
+            'CLAUDE.md', 'rules', 'skills', 'agents', 'commands', 'handoffs', 'hooks', 'run_shared_hook.py',
+            '.stfolder', '.stignore', '.stversions')] + [P.state]
+        items = [i for i in items if os.path.lexists(i)]
+    plist = os.path.join(P.home, 'Library', 'LaunchAgents', service_label(P.ed) + '.plist')
+    print('This will:\n  - stop Syncthing on this machine')
+    if os.path.isfile(plist):
+        print('  - remove the login service %s' % plist)
+    if items:
+        print('  - DELETE from this machine:\n' + '\n'.join('      ' + i for i in items))
+    else:
+        print('  - keep every file where it is')
+    if a.dry_run:
+        print('DRY RUN: nothing was changed.')
+        return
+    if not a.yes:
+        go = input('This cannot be undone. Type DELETE to go on: ') == 'DELETE' if items else \
+            input('Go on? [y/N] ').strip().lower() in ('y', 'yes')
+        if not go:
+            print('Stopped. Nothing was changed.')
+            return
+    # The service first: it would start Syncthing again right after the shutdown.
+    if os.path.isfile(plist):
+        if IS_MAC:
+            subprocess.run(['launchctl', 'bootout', 'gui/%d/%s' % (os.getuid(), service_label(P.ed))], capture_output=True)
+        os.remove(plist)
+    if gui_up(port):
+        st = St(P.st_home, port)
+        try:
+            mine = st.my_id() == me
+        except BrainError:
+            mine = False
+        if not mine:
+            raise BrainError("The Syncthing on port %d is not this brain's. Nothing was deleted." % port)
+        try:
+            st.call('POST', '/rest/system/shutdown')
+        except BrainError:
+            pass
+        end = time.time() + 60
+        while gui_up(port) and time.time() < end:
+            time.sleep(0.5)
+        time.sleep(2)
+    if gui_up(port):
+        raise BrainError('Syncthing did not stop. Nothing was deleted.')
+    print('Syncthing is stopped.')
+    if not items:
+        if paired:
+            print('Now remove this machine on: %s.' % ', '.join(paired))
+        print("All files are still here. To use this machine again, run 'install' again.")
+        return
+    # Hooks that start from the deleted folders would fail and block the assistant.
+    sp = os.path.join(P.config, 'settings.json')
+    if os.path.isfile(sp):
+        s = json.loads(read_text(sp))
+        if strip_kit_settings(s, P.state):
+            shutil.copy2(sp, sp + '.bak-' + now('%Y%m%d-%H%M%S'))
+            write_utf8(sp, json.dumps(s, indent=2, ensure_ascii=False) + '\n')
+            print("Took the kit's hooks out of settings.json (backup beside it).")
+    skills = os.path.join(P.config, 'skills') + os.sep
+    for d in ('.agents/skills', '.gemini/config/skills', '.gemini/antigravity/skills', '.copilot/skills'):
+        d = os.path.join(P.home, *d.split('/'))
+        for e in (list(os.scandir(d)) if os.path.isdir(d) else []):
+            if is_link(e.path) and link_target(e.path).startswith(skills):
+                remove_link(e.path)
+    for i in items:
+        remove_tree(i)
+    print("Deleted this machine's copy of the brain.")
+    print("Still here: conversation history and settings in ~/.claude, sign-ins, the app's data, and any backup folder of this kit.")
+
+
+def strip_kit_settings(s, state_dir, any_home=False):
+    """Removes what this kit put into settings.json: its hooks and the usage-guard line. True when something changed."""
+    state = state_dir.replace('\\', '/').lower() + '/'
+    tail = '/' + os.path.basename(state_dir).lower() + '/'
+
+    def ours(c):
+        c = str(c).replace('\\', '/').lower()
+        return 'run_shared_hook.py' in c or state in c or (any_home and (tail in c or 'personal_memory_hook.py' in c))
+    changed = False
+    hooks = s.get('hooks') or {}
+    for ev in list(hooks):
+        keep = [g for g in hooks[ev] if not any(ours(h.get('command', '')) for h in g.get('hooks', []))]
+        if len(keep) != len(hooks[ev]):
+            changed = True
+            if keep:
+                hooks[ev] = keep
+            else:
+                del hooks[ev]
+    env = s.get('env') or {}
+    if 'CLAUDE_CODE_PLUGIN_DIRS' in env and ours(env['CLAUDE_CODE_PLUGIN_DIRS'] + '/'):
+        del env['CLAUDE_CODE_PLUGIN_DIRS']
+        changed = True
+    return changed
 
 
 def cmd_accept(a):
@@ -1222,6 +1429,28 @@ def build_parser():
     p.add_argument('--peer-ip', required=True)
     p.add_argument('--peer-name', required=True)
     p.add_argument('--peer-port', type=int, default=22000)
+    p = sp('remove-peer', cmd_remove_peer, 'stop syncing with a machine (run on every machine that stays)')
+    p.add_argument('--peer-name')
+    p.add_argument('--peer-id')
+    p.add_argument('--all', action='store_true', help='on the machine that leaves: unpair it from all others')
+    p.add_argument('--yes', action='store_true')
+    p.add_argument('--dry-run', action='store_true')
+    p = sp('retire', cmd_retire, 'stop sync on this machine for good; deletes nothing by default')
+    p.add_argument('--delete-local-copy', action='store_true', help="also delete this machine's copy of the brain")
+    p.add_argument('--yes', action='store_true')
+    p.add_argument('--dry-run', action='store_true')
+    p = sp('move-export', move('cmd_export'), 'old machine: pack history, settings and app data')
+    p.add_argument('--peer-name', help='the new machine: send the package to it over Tailscale')
+    p.add_argument('--folder', help='where the package goes')
+    p.add_argument('--dry-run', action='store_true')
+    p = sp('move-import', move('cmd_import'), 'new machine: receive and unpack the package')
+    p.add_argument('--peer-name', help='the old machine: receive the package from it')
+    p.add_argument('--folder', help='where the package is')
+    p.add_argument('--wait-minutes', type=int, default=240)
+    p.add_argument('--skip-app', action='store_true', help="leave the desktop app's data out")
+    p.add_argument('--dry-run', action='store_true')
+    p = sp('move-cleanup', move('cmd_cleanup'), 'both machines: delete the package')
+    p.add_argument('--folder')
     p = sp('connect-clients', cmd_connect_clients, 'connect the vault and AI tools')
     p.add_argument('--dry-run', action='store_true')
     p = sp('register-hooks', cmd_register_hooks, 'register shared hooks')

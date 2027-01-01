@@ -6,7 +6,7 @@ The kit gives your AI coding assistants (the one that keeps its settings in `~/.
 - the automatic memory of your main work folder;
 - a notes vault (`~/AI Brain`) you can open in Obsidian or any editor.
 
-It does not start empty: 25 skills, a working method, guides for using skills and shared knowledge, and lessons learned come with it (see [What is in the brain](#what-is-in-the-brain-when-you-start)).
+It does not start empty: 27 skills, a working method, guides for using skills and shared knowledge, and lessons learned come with it (see [What is in the brain](#what-is-in-the-brain-when-you-start)).
 
 Everything syncs with **Syncthing, only over your own Tailscale network**: no cloud storage, no public relays. Sign-ins, `settings.json` and conversation history never sync.
 
@@ -52,6 +52,8 @@ After the first install the tools also live in `~\AI Brain\_tools`. The installe
 
 To keep syncing while one machine is off, invite and accept so that every machine is paired with every other one.
 
+**Update the kit:** unzip the new one and run its `tools\install.ps1` again on your **first** machine, with the same `-WorkFolder`. That puts the new scripts in `_tools`, and the other machines get them by sync. Or run `Setup.cmd` from the new folder: its menu uses the new scripts right away.
+
 ## What is in the brain when you start
 
 **Skills.** The first machine gets the skills in `skills/` ([list](skills/README.md)); the others receive them by sync. A skill you already have under the same name is kept as it is, and a skill you delete does not come back. Leave them all out with `install.ps1 -NoSkills`. Set up with an older kit? Unzip the new one and run `tools\install-skills.ps1` once, on one machine (`-DryRun` lists what it would add, `-Name tdd,dax` adds only those).
@@ -79,7 +81,7 @@ Needs Python 3 (`python3 --version` in Terminal; macOS offers to install it if m
    Joining an existing brain: get an invite code from a machine that has it (Setup > Invite on Windows, or `python3 tools/mac/brain.py invite` on a Mac), then:
    `python3 tools/mac/brain.py install --work-folder ~/Work --invite AIB1-...`
    and accept it on the inviting machine.
-4. Check: `python3 tools/mac/brain.py check`. Other commands: `invite`, `accept`, `connect-clients`, `register-hooks`, `optional-hooks`, `install-skills`, `usage-guard`.
+4. Check: `python3 tools/mac/brain.py check`. Other commands: `invite`, `accept`, `remove-peer`, `retire`, `connect-clients`, `register-hooks`, `optional-hooks`, `install-skills`, `usage-guard`, `move-export`, `move-import`, `move-cleanup`.
 
 The Mac installer downloads the official Syncthing release from Syncthing's GitHub page, verifies its SHA-256 checksum, keeps it in `~/.ai-brain/bin`, and starts it at login with a LaunchAgent.
 
@@ -135,11 +137,51 @@ The real folders move to the new drive; junctions with the same names stay in yo
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\AI Brain\_tools\check.ps1"
 ```
 
-If it reports a problem with **start at sign-in**, run `repair-task.ps1` from the same folder (`-DryRun` first shows what it would change).
+If it reports a problem with **start at sign-in**, or warns that sync does not run on battery power, run `repair-task.ps1` from the same folder (`-DryRun` first shows what it would change).
+
+## 7. Move to a new machine (optional)
+
+Joining gives the new machine the brain. This also brings what does not sync: conversation history, plugins, `settings.json`, scheduled tasks, and the desktop app's session list, sidebar groups and local connector settings. Windows to Windows, or Mac to Mac.
+
+> This is not an official feature of the assistant. It relies on how the assistant and its app store their data today, and an update can change that. Write handoffs for work in progress first. On a Mac it has only been tested with made-up folders.
+
+1. **New machine:** join the brain (step 2 above). If you use the desktop app, open it, sign in with the **same account** once, then close it.
+2. **Both machines:** close the assistant everywhere, also from the tray and in terminals. Use a separate PowerShell window for the next steps.
+3. **Old machine:** Setup > 10, or
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\AI Brain\_tools\move-machine.ps1" -Export -PeerName <new machine>
+   ```
+4. **New machine:** Setup > 11, or the same script with `-Import -PeerName <old machine>`. It waits for the package, checks it, and unpacks it.
+5. **New machine:** register the shared hooks again (Setup > 5), open the app, check the session list and an old session, and sign in to your connectors.
+6. **Both machines:** Setup > 12, or `-Cleanup`, deletes the package.
+
+Add `-DryRun` to look first. (On the new machine a dry run with `-PeerName` still receives the package, but unpacks nothing.) The script needs Python 3; `-InstallPython` adds it. On a Mac: `python3 tools/mac/brain.py move-export --peer-name <new>`, `move-import --peer-name <old>`, `move-cleanup`.
+
+- **The package holds your whole conversation history**, and any keys you keep in `settings.json` or in connector settings. It travels over Tailscale only. Do not put it in cloud storage or send it through a chat.
+- **Left out:** sign-ins, caches, links to other folders, and anything else in `~/.claude` the kit does not know, such as `reports` or `backups`. The old machine lists those by name and size: copy what you need before you wipe it. MCP servers you added on the command line are in a sign-in file, so add those again.
+- **When both machines have a file,** the newer one stays, and a replaced file is kept in `~/.ai-brain-backup`. Settings are joined; the new machine's values win.
+- **Other paths:** your user folder, the work folder and the app's folder are rewritten where the assistant looks them up. What was said in old conversations is not changed, so old paths can still be read there.
+- **Do not open the app on the old machine afterwards:** scheduled tasks would run on both.
+
+## 8. Take a machine out
+
+(Set up with an older kit? See the note at the end of section 3: sections 7 and 8 need the new scripts.)
+
+Removing a machine only stops the sync. It keeps its copy of the files.
+
+1. On **every machine that stays**: Setup > 9, or `remove-peer.ps1 -PeerName <old machine>`. On a Mac: `brain.py remove-peer --peer-name <old machine>`.
+2. On the machine that leaves: Setup > 13, or `retire.ps1`. It stops Syncthing and removes the sign-in task. Files stay.
+
+To delete the brain from the machine that leaves as well, do step 1 and then, on that machine:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\AI Brain\_tools\remove-peer.ps1" -All
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\AI Brain\_tools\retire.ps1" -DeleteLocalCopy
+```
+It lists what goes and asks you to type `DELETE`. **Never delete these folders by hand while the machine is still paired: the deletion would reach all your machines.** Conversation history, settings and sign-ins stay; if someone else gets the PC, sign out and remove those too.
 
 ## Tests (for anyone changing the kit)
 
-Every push and pull request on GitHub runs the tests in `.github/workflows/tests.yml`: quick checks of every script in Windows PowerShell 5.1 and PowerShell 7, the macOS tool's self-test, and a full install of two machines that pair, sync and switch the optional parts on and off. The GitHub runner has no Tailscale, so `tests/ci-prepare.ps1` gives it a stand-in address; that script only runs on GitHub.
+Every push and pull request on GitHub runs the tests in `.github/workflows/tests.yml`: quick checks of every script in Windows PowerShell 5.1 and PowerShell 7, the macOS tool's self-test, a move to a new machine between two made-up home folders (also on macOS), and a full install of two machines that pair, sync, switch the optional parts on and off, and part again. The GitHub runner has no Tailscale, so `tests/ci-prepare.ps1` gives it a stand-in address; that script only runs on GitHub.
 
 To run the two-machine test on your own PC (Tailscale signed in, Syncthing and Python installed), from the kit folder:
 
@@ -154,7 +196,7 @@ It uses its own folders and ports and stops its own Syncthing copies at the end,
 | Syncs (all machines) | Stays on each machine |
 |---|---|
 | `CLAUDE.md`, `rules/`, `skills/`, `agents/`, `commands/`, `handoffs/`, `hooks/` | sign-ins, `settings.json`, plugins, connectors |
-| memory of the main work folder | conversation history, other folders' memory |
+| memory of the main work folder | conversation history, other folders' memory (section 7 moves them once) |
 | the vault | `~/.claude/personal-memory/`, hook temp files |
 
 After adding a skill or editing `AGENTS.md`, run `_tools/connect-clients.ps1` on each machine so the other AI tools see it. Add `-DryRun` first to list what it would change (`register-hooks.ps1` takes `-DryRun` too).
@@ -176,6 +218,8 @@ A tool's existing file that the kit did not write is backed up before the first 
 - Keep Obsidian Sync off: the vault contains junctions.
 
 ## Uninstall
+
+If other machines keep the brain, take this one out first (section 8); `retire.ps1` then does steps 1 and 2 for you if you add `-DeleteLocalCopy`, which also deletes the vault here. To keep the vault as normal folders:
 
 1. Task Scheduler: delete the task "AI Brain - Syncthing"; quit Syncthing.
 2. Delete `~/.ai-brain` (Syncthing state). Your vault and `~/.claude` stay as normal folders.

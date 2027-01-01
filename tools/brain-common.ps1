@@ -121,8 +121,9 @@ function Get-ServeArguments {
 
 function Get-BrainTask {
     # State of the sign-in task that starts this brain's Syncthing. Problem is empty when all is well.
+    # Battery is true when Windows holds the task back, or stops it, while a laptop runs on battery.
     param([Parameter(Mandatory)]$P)
-    $r = [pscustomobject]@{ Exists = $false; Ours = $false; Exe = ''; Problem = '' }
+    $r = [pscustomobject]@{ Exists = $false; Ours = $false; Exe = ''; Problem = ''; Battery = $false }
     $t = Get-ScheduledTask -TaskName $P.Edition.taskName -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $t) { return $r }
     $r.Exists = $true
@@ -131,6 +132,7 @@ function Get-BrainTask {
     $r.Ours = [bool]([string]$a.Arguments).ToLowerInvariant().Contains($P.StHome.ToLowerInvariant())
     $r.Exe = [Environment]::ExpandEnvironmentVariables(([string]$a.Execute).Trim('"'))
     if (-not $r.Ours) { return $r }
+    $r.Battery = [bool]($t.Settings.DisallowStartIfOnBatteries -or $t.Settings.StopIfGoingOnBatteries)
     if (-not (Test-FileOpens $r.Exe)) { $r.Problem = "the program it starts is gone: $($r.Exe)" }
     elseif ($t.State -eq 'Disabled') { $r.Problem = 'the task is turned off' }
     return $r
@@ -141,8 +143,12 @@ function Set-BrainTask {
     param([Parameter(Mandatory)]$P, [Parameter(Mandatory)][string]$Exe, [int]$GuiPort = 8384)
     $name = $P.Edition.taskName
     $act = New-ScheduledTaskAction -Execute $Exe -Argument ((Get-ServeArguments $P $GuiPort) -join ' ')
-    if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-        Set-ScheduledTask -TaskName $name -Action $act -ErrorAction Stop | Out-Null
+    $old = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($old) {
+        # Only the two battery settings change; the task's other settings stay as they are.
+        $old.Settings.DisallowStartIfOnBatteries = $false
+        $old.Settings.StopIfGoingOnBatteries = $false
+        Set-ScheduledTask -TaskName $name -Action $act -Settings $old.Settings -ErrorAction Stop | Out-Null
         Enable-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
         return 'updated'
     }
@@ -167,11 +173,12 @@ function Wait-SyncthingLock {
 
 function Find-Python {
     # Prefer a real install over the Microsoft Store stub in WindowsApps.
+    $minor = { if ($_.Name -match '^Python3(\d+)') { [int]$Matches[1] } else { 0 } }   # Python312 is newer than Python39
     $cands = @()
     $cands += Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs\Python') -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'python.exe' }
+        Sort-Object $minor -Descending | ForEach-Object { Join-Path $_.FullName 'python.exe' }
     $cands += Get-ChildItem "$env:ProgramFiles\Python3*" -Directory -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'python.exe' }
+        Sort-Object $minor -Descending | ForEach-Object { Join-Path $_.FullName 'python.exe' }
     foreach ($c in $cands) { if (Test-Path -LiteralPath $c) { return $c } }
     $py = Get-Command python -ErrorAction SilentlyContinue
     if ($py -and $py.Source -notlike '*\WindowsApps\*') { return $py.Source }
@@ -206,7 +213,10 @@ function Invoke-St {
         catch {
             $resp = $null
             if ($_.Exception.PSObject.Properties['Response']) { $resp = $_.Exception.Response }
-            if ($resp -or -not $again -or $try -ge 6) { throw }   # an answer, even an error, is final
+            # On Windows another program (a virus scanner, a backup) can hold config.xml for a moment. Syncthing then
+            # answers 500 "Access is denied" to a settings change. Any other answer, even an error, is final.
+            $busy = $resp -and [int]$resp.StatusCode -eq 500 -and $Route -like '/rest/config/*'
+            if (($resp -and -not $busy) -or -not $again -or $try -ge 6) { throw }
             Start-Sleep -Milliseconds (250 * $try)
         }
     }
@@ -272,6 +282,29 @@ function Add-BrainPeer {
             Invoke-St PUT "/rest/config/folders/$id" $cur | Out-Null
             Write-Host "Shared $id with $PeerName"
         } else { Write-Host "$id already shared with $PeerName" }
+    }
+}
+
+function Get-BrainPeers {
+    # The other machines this one is paired with. Call Connect-SyncthingApi first.
+    $my = (Invoke-St GET '/rest/system/status').myID
+    Invoke-St GET '/rest/config/devices' | Where-Object { $_.deviceID -ne $my }
+}
+
+function Remove-BrainPeer {
+    # Stops sharing every folder with a device, then removes the device. Files stay where they are. Safe to repeat.
+    param([Parameter(Mandatory)][string]$PeerId)
+    foreach ($f in @(Invoke-St GET '/rest/config/folders')) {
+        if (@($f.devices | ForEach-Object { $_.deviceID }) -contains $PeerId) {
+            $f.devices = @($f.devices | Where-Object { $_.deviceID -ne $PeerId })
+            Invoke-St PUT "/rest/config/folders/$($f.id)" $f | Out-Null
+        }
+    }
+    # The first answer can get lost while Syncthing restarts; a second try then says "not found". The check below decides.
+    $err = $null
+    try { Invoke-St DELETE "/rest/config/devices/$PeerId" | Out-Null } catch { $err = $_ }
+    if (@(Invoke-St GET '/rest/config/devices' | ForEach-Object { $_.deviceID }) -contains $PeerId) {
+        throw "Syncthing did not remove the device. $err"
     }
 }
 
