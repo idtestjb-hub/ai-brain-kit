@@ -26,3 +26,4 @@ The kit's own license (`LICENSE`) covers the kit, not these skills. Each one kee
 | tdd | https://github.com/mattpocock/skills | `321658273cb1` | MIT | none |
 | ui-ux-pro-max | https://github.com/nextlevelbuilder/ui-ux-pro-max-skill | `a38d04c3d5c2` | MIT | none |
 | writing-for-agents | https://github.com/mattpocock/skills | `321658273cb1` | MIT | none |
+| cottoncandy (ui-playbook) | https://github.com/stochastichimp/cottoncandy | `bcd3fa386441` | MIT | none |

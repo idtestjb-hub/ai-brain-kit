@@ -28,6 +28,7 @@
 | `research` | Researching a question from primary sources | MIT |
 | `setup-matt-pocock-skills` | Preparing a repo for the engineering skills | MIT |
 | `tdd` | Writing the test before the code | MIT |
+| `ui-playbook` | Designing a screen: layout, tested interactions, a React starter, a test list | kit |
 | `ui-ux-pro-max` | Designing and checking screens | MIT |
 | `usage-report` | Measuring what your sessions cost and why | kit |
 | `writing-for-agents` | Writing skills and instruction files | MIT |

@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+/* Your colours over the library's own names. Unlayered, so it wins over the library's @layer base. */
+:root {
+  --yellow: #FFC857;
+  --mu-ours-ink: #000000;
+  --mu-ours-card: #ffffff;
+  --mu-ours-well: #F5F5F4;
+  --mu-ours-frame: #F5F5F4;
+  --mu-ours-canvas: #ffffff;
+  --mu-ours-cherry: #B42318;
+  --mu-ours-fail-ink: #B42318;
+  --mu-ours-mint: #0F766E;
+  --mu-ours-ok-ink: #0F5F59;
+  --mu-ours-ask-ink: #B42318;
+  --mu-focus-width: 3px;
+  --mu-enter: 200ms;
+  --rail: #1E293B;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --mu-ours-ink: #ffffff;
+  --mu-ours-card: #334155;
+  --mu-ours-well: #293548;
+  --mu-ours-frame: #1E293B;
+  --mu-ours-canvas: #1E293B;
+  --mu-ours-fail-ink: #F4A3A3;
+  --mu-ours-ok-ink: #8FD3CB;
+  --mu-ours-ask-ink: #F4A3A3;
+  --rail: #0B1120;
+  color-scheme: dark;
+}
+[data-mu-system] {
+  --mu-chart-1: #1E293B;
+  --mu-chart-2: #0F766E;
+  --mu-chart-3: #B42318;
+  --mu-chart-4: #78838F;
+  --mu-chart-5: #FFC857;
+}
+:root[data-theme="dark"] [data-mu-system] {
+  --mu-chart-1: #FFC857;
+  --mu-chart-2: #8FD3CB;
+}
+
+body { margin: 0; background: var(--mu-ours-frame); color: var(--mu-ours-ink); font: 15px/1.5 Arial, Helvetica, sans-serif; }
+.app { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 100vh; }
+.rail { background: var(--rail); color: #fff; padding: 20px 12px; display: grid; gap: 4px; align-content: start; }
+.rail b { padding: 0 12px 14px; font-size: 17px; }
+.rail a { color: #fff; text-decoration: none; padding: 11px 12px; border-radius: 6px; }
+.rail a[aria-current] { background: var(--yellow); color: #000; font-weight: 700; }
+.rail a:hover:not([aria-current]) { background: #ffffff1f; }
+.rail :focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
+main { padding: 24px clamp(16px, 2.5vw, 36px) 48px; display: grid; gap: 16px; align-content: start; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: end; justify-content: space-between; }
+h1 { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 400; }
+header p { margin: 4px 0 0; }
+.tools { display: flex; gap: 8px; }
+.tools button { min-height: 44px; padding: 0 14px; border-radius: 6px; border: 1px solid currentColor; background: none; color: inherit; font: inherit; cursor: pointer; }
+.tools button[aria-pressed="true"] { background: var(--mu-ours-ink); color: var(--mu-ours-card); }
+.tools :focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+.top { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); }
+.two { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.stack { display: grid; gap: 16px; align-content: start; }
+.top > *, .two > *, .stack > * { width: 100%; max-width: none; min-width: 0; }
+@media (max-width: 1000px) { .top, .two { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .rail { grid-auto-flow: column; justify-content: start; overflow-x: auto; padding: 10px 12px; }
+  .rail b { display: none; } .rail a { white-space: nowrap; }
+}
+
+/* Flat surfaces, bars in one colour, no text below 13px */
+:root {
+  --mu-text-xs: 0.8125rem; --mu-leading-xs: 1.125rem;
+  --mu-text-sm: 0.875rem; --mu-leading-sm: 1.25rem;
+  --mu-text-md: 0.9375rem; --mu-leading-md: 1.375rem;
+  --mu-text-lg: 1.0625rem; --mu-leading-lg: 1.5rem; --mu-leading-prose: 1.5rem;
+}
+[data-mu-system] { --mu-chart-bar-ink: 0%; }
+.mu-insight-card[data-kind="lead"] { background: var(--yellow); --mu-ink: #000; --mu-ink-2: #000; --mu-ink-3: #000; color: #000; }
+.mu-insight-card[data-kind="lead"] .mu-insight-card-say { font-size: 1.375rem; line-height: 1.35; }
+
+/* Charts keep only the base line; buttons are 36px high with a mouse, 44px on touch screens */
+.mu-chart-grid line:not([data-base]) { stroke: transparent; }
+.mu-insight-card .mu-key { --mu-key-h: 36px; }
+@media (pointer: coarse) { .mu-insight-card .mu-key { --mu-key-h: 44px; } }

@@ -6,7 +6,7 @@ The kit gives your AI coding assistants (the one that keeps its settings in `~/.
 - the automatic memory of your main work folder;
 - a notes vault (`~/AI Brain`) you can open in Obsidian or any editor.
 
-It does not start empty: 27 skills, a working method, guides for using skills and shared knowledge, and lessons learned come with it (see [What is in the brain](#what-is-in-the-brain-when-you-start)).
+It does not start empty: 28 skills, a working method, guides for using skills and shared knowledge, and lessons learned come with it (see [What is in the brain](#what-is-in-the-brain-when-you-start)).
 
 Everything syncs with **Syncthing, only over your own Tailscale network**: no cloud storage, no public relays. Sign-ins, `settings.json` and conversation history never sync.
 

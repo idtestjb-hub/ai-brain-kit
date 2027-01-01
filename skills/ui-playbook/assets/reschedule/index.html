@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meeting room today</title>
+<style>
+/* TEST DATA. Dark mode follows the system, or set data-theme on <html> */
+:root{color-scheme:light dark;--navy:#1E293B;--yellow:#FFC857;--ink:light-dark(#1E293B,#fff);--bg:light-dark(#fff,#1E293B);--mo:light-dark(#595959,#CBD5E1);--ray:light-dark(#E7E5E4,#334155);--ban:light-dark(#C7CCD3,#64748B);--khoi:light-dark(#1E293B,#FFC857);--tren-khoi:light-dark(#fff,#000)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;padding:20px 16px;font-family:Arial,sans-serif;color:var(--ink);background:var(--bg)}
+main{max-width:860px;margin:auto}
+h1{margin:0 0 4px;font-size:26px}
+.note{margin:0 0 20px;color:var(--mo);font-size:13px}
+.big{font-size:20px;font-weight:700;margin:0 0 16px}
+/* user-select:none: with text selected, the next drag becomes a text drag and the browser fires pointercancel */
+.track{position:relative;height:88px;background:var(--ray);border-radius:6px;user-select:none;-webkit-user-select:none}
+.gap{position:absolute;top:0;bottom:0;display:flex;align-items:center;justify-content:center;font-size:13px;overflow:hidden;white-space:nowrap}
+.block{position:absolute;left:0;top:8px;bottom:8px;border:0;border-radius:6px;background:var(--khoi);color:var(--tren-khoi);font:700 14px Arial;cursor:grab;touch-action:pan-y;padding:0;transition:transform 200ms cubic-bezier(.22,1,.36,1)}
+.block.drag{cursor:grabbing;box-shadow:0 0 0 3px var(--ink);transition:none}
+.kb .block{transition:none}
+.block:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.axis{display:flex;justify-content:space-between;font-size:13px;margin:4px 0 20px;color:var(--mo)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#time{font-size:24px;font-weight:700;min-width:170px}
+button.act{min-height:44px;padding:0 16px;border:1px solid var(--navy);border-radius:6px;background:var(--yellow);color:var(--navy);font:700 14px Arial;cursor:pointer}
+button.act:disabled{background:none;color:inherit;border-color:currentColor;opacity:.5;cursor:default}
+label{display:block;margin:20px 0 4px;font-size:14px}
+input[type=range]{width:100%;height:44px;accent-color:var(--khoi)}
+@media (prefers-reduced-motion:reduce){.block{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Meeting room today</h1>
+<p class="note">Room A, level 5. Made-up data.</p>
+<p class="big" id="free" aria-live="polite"></p>
+<div class="track" id="track">
+  <div id="gaps"></div>
+  <button class="block" id="block" aria-describedby="help">Meeting B</button>
+</div>
+<div class="axis"><span>08:00</span><span>10:00</span><span>12:00</span><span>14:00</span><span>16:00</span><span>18:00</span></div>
+<div class="row">
+  <span>Meeting B:</span><span id="time"></span>
+  <button class="act" id="undo">Undo</button>
+</div>
+<label for="range" id="help">Change the time without dragging: use this slider, or select the meeting and press the left and right arrow keys (15 minutes each).</label>
+<input type="range" id="range" step="15">
+<p id="msg" role="status"></p>
+</main>
+<script>
+const OPEN=480, CLOSE=1080, STEP=15, LEN=90;           // minutes of the day
+const others=[{name:'Meeting A',start:540,end:600},{name:'Meeting C',start:840,end:930}]; // made-up data
+let start=660, history=[], drag=null, rangeFrom=null;
+const $=id=>document.getElementById(id);
+const block=$('block'), track=$('track'), range=$('range');
+range.min=OPEN; range.max=CLOSE-LEN;
+
+const hm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const span=(a,b)=>hm(a)+'–'+hm(b);
+const pct=m=>(m-OPEN)/(CLOSE-OPEN)*100+'%';
+const width=m=>m/(CLOSE-OPEN)*100+'%';
+const clamp=m=>Math.min(CLOSE-LEN,Math.max(OPEN,Math.round(m/STEP)*STEP));
+const clash=s=>others.find(o=>s<o.end&&s+LEN>o.start);
+
+function render(){
+  block.style.width=width(LEN);
+  block.style.transform=`translateX(${(start-OPEN)/LEN*100}%)`; // % of the block width, and the block is exactly LEN minutes wide
+  $('time').textContent=span(start,start+LEN);
+  range.value=start;
+  range.setAttribute('aria-valuetext',span(start,start+LEN));
+  block.setAttribute('aria-label','Meeting B, '+span(start,start+LEN));
+  $('undo').disabled=!history.length;
+  const busy=[...others,{start,end:start+LEN}].sort((a,b)=>a.start-b.start);
+  const free=[]; let at=OPEN;
+  for(const b of busy){ if(b.start>at) free.push([at,b.start]); at=Math.max(at,b.end); }
+  if(at<CLOSE) free.push([at,CLOSE]);
+  $('free').textContent=free.length?'Room free: '+free.map(f=>span(...f)).join(', '):'Fully booked today.';
+  $('gaps').innerHTML=
+    free.map(([a,b])=>`<div class="gap" style="left:${pct(a)};width:${width(b-a)}">${b-a>=120?'Free':''}</div>`).join('')+
+    others.map(o=>`<div class="gap" title="${o.name} ${span(o.start,o.end)}" style="left:${pct(o.start)};width:${width(o.end-o.start)};background:var(--ban)">${o.name}</div>`).join('');
+}
+// The new time is already on screen: keep it, or go back to the old one when it clashes.
+function commit(from){
+  const other=clash(start);
+  if(other){ start=from; $('msg').textContent='Clashes with '+other.name+' ('+span(other.start,other.end)+'). Kept the old time.'; }
+  else if(start!==from){ history.push(from); $('msg').textContent='Moved to '+span(start,start+LEN)+'.'; }
+  render();
+}
+function preview(s){
+  start=clamp(s); render();
+  const other=clash(start);
+  $('msg').textContent=other?'Clashes with '+other.name+'.':'';
+}
+
+block.addEventListener('pointerdown',e=>{
+  if(e.button) return;
+  document.body.classList.remove('kb');
+  drag={id:e.pointerId,x:e.clientX,from:start,on:false,perPx:(CLOSE-OPEN)/track.getBoundingClientRect().width};
+});
+// Listen on window: below 6 px the pointer is not captured yet, and leaving the block must still count.
+window.addEventListener('pointermove',e=>{
+  if(!drag||e.pointerId!==drag.id) return;
+  const d=e.clientX-drag.x;
+  if(!drag.on){
+    if(Math.abs(d)<6) return;
+    drag.on=true; block.setPointerCapture(e.pointerId); block.classList.add('drag');
+  }
+  preview(drag.from+d*drag.perPx);
+});
+function endDrag(cancel){
+  if(!drag) return;
+  const {from,on}=drag; drag=null; block.classList.remove('drag');
+  if(!on) return;
+  if(cancel){ start=from; $('msg').textContent='Drag cancelled.'; render(); }
+  else commit(from);
+}
+window.addEventListener('pointerup',e=>{ if(drag&&e.pointerId===drag.id) endDrag(false); });
+window.addEventListener('pointercancel',e=>{ if(drag&&e.pointerId===drag.id) endDrag(true); });
+
+// Arrow keys: jump over booked slots, so the block never gets stuck in front of one.
+block.addEventListener('keydown',e=>{
+  const dir=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0;
+  if(!dir||drag) return;
+  e.preventDefault(); document.body.classList.add('kb');
+  let s=start+dir*STEP;
+  while(s>=OPEN&&s<=CLOSE-LEN&&clash(s)) s+=dir*STEP;
+  if(s<OPEN||s>CLOSE-LEN) return;
+  const from=start; start=s; commit(from);
+});
+window.addEventListener('keydown',e=>{ if(e.key==='Escape') endDrag(true); });
+
+range.addEventListener('input',()=>{
+  document.body.classList.add('kb');
+  if(rangeFrom===null) rangeFrom=start;
+  preview(+range.value);
+});
+range.addEventListener('change',()=>{
+  if(rangeFrom===null) return;
+  const from=rangeFrom; rangeFrom=null; commit(from);
+});
+$('undo').addEventListener('click',e=>{
+  if(!history.length) return;
+  document.body.classList.toggle('kb',e.detail===0);
+  start=history.pop(); $('msg').textContent='Back to '+span(start,start+LEN)+'.'; render();
+});
+render();
+</script>
+</body>
+</html>

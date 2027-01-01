@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1 (2027-01-01)
+
+- **New skill `ui-playbook`:** how to design a screen from the question it answers, interaction patterns that have been tried, a test list with known traps, and working samples: a building you can turn and split, a meeting you can drag to another time, a full-screen button for tables, and a React 19 starter.
+- To get it, update as usual: run `tools\install.ps1` from the new kit again on your first machine, with the same `-WorkFolder`.
+
 ## 1.5.0 (2027-01-01)
 
 - **Move to a new machine.** `move-machine.ps1` (or `brain.py move-export` and `move-import` on a Mac) takes along what the brain does not sync: conversation history, plugins, settings, scheduled tasks and the desktop app's session list. The package goes from the old machine to the new one over Tailscale. Paths are rewritten when your user name or work folder differs, what the new machine already has is kept, and replaced files are backed up. Sign-ins never travel. Try `-DryRun` first. It relies on how the assistant stores its data today, which is not officially documented. The Mac version has only been tested with made-up folders.

@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Riverside Tower sample</title>
+<style>
+/* TEST DATA: the building, suites and rents are made up. */
+:root{color-scheme:light dark;
+--ground:light-dark(#FFC857,#1E293B);--ink:light-dark(#000,#fff);--card:light-dark(#fff,#334155);--muted:light-dark(#595959,#CBD5E1);
+--page:light-dark(#fff,#0F172A);--band:light-dark(#E7E5E4,#293548);--rule:light-dark(#D9D9D9,#64748B);
+--deep:light-dark(#1E293B,#0B1120);--ondeep:#fff;--btn:light-dark(#1E293B,#FFC857);--onbtn:light-dark(#fff,#000);
+--face:light-dark(#1E293B,#3B4A60);--side:light-dark(#17202F,#2A3648);--slab:light-dark(#334155,#475569);--edge:light-dark(#1E293B,#0B1120);
+--let:light-dark(#4B5A70,#64748B);--free:light-dark(#fff,#FFC857);--soon:#8FD3CB;--sel:light-dark(#B42318,#fff);--onsel:light-dark(#fff,#000);
+--focus:light-dark(#000,#fff);
+--slow:1;--out:cubic-bezier(.22,1,.36,1)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 Arial,Helvetica,sans-serif;overflow-x:clip}
+body.tray{padding-bottom:96px}
+h1,h2,p{margin:0;font-weight:400}
+h1{font-size:clamp(38px,4.4vw,56px);line-height:1.05}
+h2{font-size:32px;line-height:1.1}
+button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+
+.hero{background:var(--ground);padding:clamp(24px,4vw,52px) max(4vw,16px) 40px}
+.wrap{max-width:1240px;margin:auto}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,400px) minmax(0,1fr);gap:28px clamp(16px,4vw,64px);align-items:start}
+.left{display:grid;gap:22px}
+.head{display:grid;gap:8px}
+.small{font-size:14px}
+
+/* 1. Switch: one pill slides, so the eye follows it to the new choice */
+.seg{position:relative;display:grid;grid-template-columns:repeat(3,1fr);background:var(--deep);border-radius:8px;padding:4px;border:0;margin:0}
+.seg legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.seg.half{grid-template-columns:1fr 1fr}.seg.half i{width:calc((100% - 8px)/2)}
+.seg i{position:absolute;inset:4px auto 4px 4px;width:calc((100% - 8px)/3);background:var(--free);border-radius:6px;transition:transform calc(200ms*var(--slow)) var(--out)}
+.seg label{position:relative;display:grid;place-items:center;min-height:44px;color:var(--ondeep);cursor:pointer;border-radius:6px}
+.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg label:has(:checked){color:#000;font-weight:700}
+.seg label:has(:focus-visible){outline:3px solid var(--focus);outline-offset:4px}
+
+/* 2. Size range: follows the finger exactly, results change at once */
+.range .row{display:flex;justify-content:space-between;gap:12px}
+.track{position:relative;height:44px;margin-inline:-9px}
+.track::before,.track b{content:"";position:absolute;top:20px;height:4px;border-radius:2px;background:var(--ink)}
+.track::before{left:9px;right:9px;opacity:.25}
+.track input{position:absolute;inset:0;width:100%;height:44px;margin:0;background:none;appearance:none;-webkit-appearance:none;pointer-events:none}
+.track input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:44px;height:44px;border:0;cursor:grab;background:radial-gradient(circle,#fff 9px,#1E293B 10px,#1E293B 13px,transparent 14px)}
+.track input::-moz-range-thumb{pointer-events:auto;width:44px;height:44px;border:0;cursor:grab;background:radial-gradient(circle,#fff 9px,#1E293B 10px,#1E293B 13px,transparent 14px)}
+.track input:focus-visible{outline:none}
+.track input:focus-visible::-webkit-slider-thumb{outline:3px solid var(--focus);outline-offset:-6px;border-radius:50%}
+.track input:focus-visible::-moz-range-thumb{outline:3px solid var(--focus);outline-offset:-6px;border-radius:50%}
+
+.card{background:var(--card);border-radius:10px;padding:20px 22px 22px;display:grid;gap:14px;align-content:start;min-height:318px}
+.card h2{font-size:17px;font-weight:700}
+.big{font-size:48px;line-height:1.05}
+dl{margin:0;display:grid;gap:8px}dl div{display:flex;justify-content:space-between;gap:16px}dt{color:var(--muted)}dd{margin:0;text-align:right}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.b{min-height:44px;padding:0 16px;border-radius:6px;border:1.5px solid var(--btn);background:none;transition:transform calc(120ms*var(--slow)) var(--out)}
+.b:active{transform:scale(.97)}
+.b.p{background:var(--btn);color:var(--onbtn);font-weight:700}
+.b[aria-pressed=true]{background:none;color:inherit}
+.sq{width:48px;padding:0;font-size:20px}
+.b:disabled{opacity:.4;cursor:default;transform:none}
+.suites .b{padding:0 14px}.suites .b[aria-pressed=true]{background:var(--sel);border-color:var(--sel);color:var(--onsel);font-weight:700}
+.list{display:grid;gap:6px}.list button{display:flex;justify-content:space-between;align-items:center;min-height:44px;border:0;border-bottom:1px solid var(--rule);background:none;padding:0;text-align:left}
+
+/* 3. The tower: floors above lift, the chosen floor slides out */
+.tower svg{display:block;width:100%;height:auto;overflow:visible;user-select:none;-webkit-user-select:none}
+.lift,.slide{transition:transform calc(300ms*var(--slow)) var(--out)}
+.tower svg{max-height:680px;cursor:grab;touch-action:pan-y}.turning,.turning .floor{cursor:grabbing}
+.lift.up{transform:translateY(calc(var(--rise)*-1px))}.turning .lift{transition:none}
+.floor{cursor:pointer;outline:none}
+.floor text{fill:var(--ink);font-size:14px;text-anchor:end}
+.floor[aria-selected=true] .n{font-weight:700}
+.floor:focus-visible .ring{stroke:var(--focus);stroke-width:3}
+.hit{fill:transparent}.ring{fill:none}
+.slab{fill:var(--slab);stroke:var(--edge)}
+.let{fill:var(--let)}.free{fill:var(--free)}.soon{fill:var(--soon)}.sel{fill:var(--sel)}
+.plan text{text-anchor:middle;font-size:15px;pointer-events:none;fill:#000}.plan .t-let{fill:#fff}.plan .t-sel{fill:var(--onsel);font-weight:700}
+/* 5. Split: the wall follows the pointer one to one, no easing in between */
+.wall{cursor:move;touch-action:none}.wall .hit{stroke:transparent;stroke-width:56;fill:none}.wall .ln{stroke:var(--onsel);stroke-width:5}
+.wall circle{fill:#fff;stroke:#1E293B;stroke-width:3}.wall .gr{stroke:#1E293B;stroke-width:2.5;stroke-linecap:round}
+.split>path{fill:var(--sel)}.split text{text-anchor:middle;font-size:15px;font-weight:700;fill:var(--onsel);pointer-events:none}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.two .big{font-size:36px;white-space:nowrap}
+#wall{width:100%;height:44px;margin:0;accent-color:var(--btn);cursor:ew-resize}
+.fly{position:fixed;left:0;top:0;background:var(--sel);border-radius:6px;pointer-events:none;z-index:3;transform-origin:0 0}
+@media(hover:hover) and (pointer:fine){.floor:not([aria-selected=true]):hover .slide{transform:translateX(8px);transition-duration:calc(150ms*var(--slow))}}
+.under{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;margin-top:12px;font-size:14px}
+.key{display:inline-flex;gap:7px;align-items:center}.key i{width:18px;height:15px;border:2px solid var(--edge)}
+.turn{display:flex;align-items:center;gap:8px}.turn .b{border-color:var(--ink)}
+.slow{margin-left:auto;display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.slow input{appearance:none;-webkit-appearance:none;margin:0;width:48px;height:28px;border-radius:14px;background:var(--let);position:relative;cursor:pointer}
+.slow input::before{content:"";position:absolute;left:4px;top:4px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform 200ms var(--out)}
+.slow input:checked{background:var(--deep)}.slow input:checked::before{transform:translateX(20px);background:#FFC857}
+
+/* 4. Compare tray and dialog */
+.trayb{position:fixed;inset:auto 0 0 0;background:var(--deep);color:#fff;padding:12px max(4vw,16px);visibility:hidden;transform:translateY(100%);transition:transform calc(200ms*var(--slow)) var(--out),visibility 0s calc(200ms*var(--slow));z-index:2}
+.tray .trayb{visibility:visible;transform:none;transition:transform calc(250ms*var(--slow)) var(--out),visibility 0s}
+.trayb .wrap{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:3px}
+.chip{flex:none;display:flex;align-items:center;min-height:44px;padding:0 4px 0 14px;border-radius:6px;background:#334155;transition:transform calc(180ms*var(--slow)) var(--out),opacity calc(180ms*var(--slow)) ease-out}
+@starting-style{.chip{opacity:0;transform:scale(.95)}}
+.chip button{width:44px;height:44px;border:0;background:none;font-size:20px}
+.trayb .b{flex:none;background:#FFC857;border-color:#FFC857;color:#000}
+.trayb :focus-visible{outline-color:#fff}
+dialog{width:min(640px,calc(100vw - 32px));border:0;border-radius:12px;padding:24px;background:var(--card);color:var(--ink);opacity:0;transform:scale(.96);transition:opacity calc(200ms*var(--slow)) ease-out,transform calc(200ms*var(--slow)) var(--out),display calc(200ms*var(--slow)) allow-discrete,overlay calc(200ms*var(--slow)) allow-discrete}
+dialog[open]{opacity:1;transform:none;transition-duration:calc(250ms*var(--slow))}
+@starting-style{dialog[open]{opacity:0;transform:scale(.96)}}
+dialog::backdrop{background:rgb(20 21 31/.6)}
+dialog h2{font-size:26px;margin-bottom:16px}
+dialog .btns{margin-top:18px;justify-content:flex-end}
+
+.notes{padding:clamp(36px,5vw,64px) max(4vw,16px)}
+.notes .wrap{display:grid;gap:20px}
+.notes p{max-width:68ch}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:12px 14px;vertical-align:top}
+thead th{background:#FFC857;color:#000;font-weight:400}
+tbody tr:nth-child(even){background:var(--band)}
+tbody th{font-weight:700}
+.num td,.num thead th:not(:first-child){text-align:right}
+.nowrap{white-space:nowrap}
+
+@media(max-width:820px){.hero .wrap{grid-template-columns:minmax(0,1fr)}.left{display:contents}.head{order:0}.left>.seg{order:1}.range{order:2}.tower{order:3}.card{order:4;min-height:0}.floor text{font-size:21px}.floor.odd .n{display:none}.floor.odd[aria-selected=true] .n{display:block}.plan text,.split text{font-size:23px}.plan .m{display:none}}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack th,.stack td{padding:3px 14px}.num th,.num td{padding:10px 6px;font-size:14px}.trayb .b{padding:0 12px}}
+/* Keyboard moves and reduced motion: straight to the result */
+.kb .lift,.kb .slide,.kb .seg i{transition:none}
+@media(prefers-reduced-motion:reduce){.lift,.slide,.seg i,.slow input::before,.b{transition:none}.b:active{transform:none}.trayb,.tray .trayb{transform:none;transition:none}.floor:hover .slide{transform:none}.floor[aria-selected=true]:hover .slide{transform:translateX(44px)}.chip,dialog,dialog[open]{transform:none;transition:opacity 120ms ease}}
+</style>
+</head>
+<body>
+<main>
+<section class="hero"><div class="wrap">
+  <div class="left">
+    <div class="head">
+      <h1>Riverside Tower</h1>
+      <p id="sum" aria-live="polite"></p>
+      <p class="small">Sample building with made-up figures.</p>
+    </div>
+    <fieldset class="seg" id="seg"><legend>When is it free?</legend><i></i>
+      <label><input type="radio" name="when" value="free" id="w0" checked>Free now</label>
+      <label><input type="radio" name="when" value="soon" id="w1">Later</label>
+      <label><input type="radio" name="when" value="both" id="w2">Both</label>
+    </fieldset>
+    <div class="range">
+      <div class="row"><b>Suite size</b><span id="rtext"></span></div>
+      <div class="track"><b id="fill"></b>
+        <input type="range" id="lo" min="200" max="1200" step="20" value="200" aria-label="Smallest size, m²">
+        <input type="range" id="hi" min="200" max="1200" step="20" value="1200" aria-label="Largest size, m²">
+      </div>
+    </div>
+    <div class="card" id="card"></div>
+  </div>
+  <div class="tower">
+    <svg viewBox="0 -20 640 650" id="svg" role="listbox" aria-label="Floors, top to bottom"></svg>
+    <div class="under">
+      <span class="key"><i style="background:var(--free)"></i>Free now</span>
+      <span class="key"><i style="background:var(--soon)"></i>Free later</span>
+      <span class="key"><i style="background:var(--let)"></i>Let</span>
+      <span class="turn"><button class="b sq" id="tl" aria-label="Turn the building left">↺</button><button class="b sq" id="tr" aria-label="Turn the building right">↻</button>or drag it to turn</span>
+      <label class="slow"><input type="checkbox" role="switch" id="slow">Slow motion</label>
+    </div>
+  </div>
+</div></section>
+
+<section class="notes"><div class="wrap">
+  <h2>What moves, and why</h2>
+  <p>Turn on slow motion above to see each one at a fifth of its speed. Nothing moves until you do something. Pick another floor while the building is still opening and it turns around from where it is.</p>
+  <table class="stack"><thead><tr><th>Move</th><th>What it tells you</th><th>Time</th><th>Idea from</th></tr></thead><tbody id="moves"></tbody></table>
+  <p>Three things are left out on purpose: loops that never stop, content that fades in as you scroll, and numbers that count up. They slow down reading.</p>
+</div></section>
+</main>
+
+<div class="trayb" id="trayb"><div class="wrap"><div class="chips" id="chips"></div><button class="b p" id="cmp">Compare</button></div></div>
+<dialog id="dlg" aria-labelledby="dt"><h2 id="dt">Compare suites</h2><div id="dbody"></div><div class="btns"><button class="b" id="close">Close</button></div></dialog>
+
+<script>
+// Shared drawing of the sample tower. TEST DATA only: no real building, tenant or rent.
+const FLOORS = [
+  [16, [['A', 1200, 'free', 34, 'Now']]],
+  [15, [['A', 1200, 'let']]],
+  [14, [['A', 480, 'let'], ['B', 720, 'soon', 32, 'April 2027']]],
+  [13, [['A', 1200, 'let']]],
+  [12, [['A', 360, 'let'], ['B', 420, 'free', 31, 'Now'], ['C', 420, 'let']]],
+  [11, [['A', 1200, 'let']]],
+  [10, [['A', 350, 'let'], ['B', 850, 'free', 30, 'Now']]],
+  [9, [['A', 600, 'let'], ['B', 600, 'soon', 29, 'June 2027']]],
+  [8, [['A', 1200, 'let']]],
+  [7, [['A', 240, 'free', 29, 'Now'], ['B', 480, 'let'], ['C', 480, 'let']]],
+  [6, [['A', 1200, 'let']]],
+  [5, [['A', 700, 'let'], ['B', 500, 'free', 27, 'Now']]],
+  [4, [['A', 360, 'soon', 27, 'March 2027'], ['B', 840, 'let']]],
+  [3, [['A', 1200, 'let']]]
+];
+// w, d: plate size; tilt: how far we look down; cx, cy: centre of the ground plate on screen
+const G = { w: 400, d: 230, tilt: .32, cx: 332, cy: 540, step: 25, slide: 44, plate: 1200, bays: 18, side: 10 };
+</script>
+<script>
+{
+const $=i=>document.getElementById(i), root=document.documentElement, svg=$('svg');
+const nf=n=>n.toLocaleString('en-US'), pts=a=>a.map(p=>p.join()).join(' ');
+const still=matchMedia('(prefers-reduced-motion:reduce)');
+const order=[...FLOORS].reverse();                       // index 0 = lowest floor
+const st={floor:7,suite:1,when:'free',lo:200,hi:1200,pick:[],cut:null,way:'x'};
+const get=(f,s)=>{const [level,su]=order[f],[name,area,status,rent,from]=su[s];return{f,s,id:level+name,level,name,area,status,rent,from}};
+const all=order.flatMap((o,f)=>o[1].map((_,s)=>get(f,s)));
+const hit=q=>q.status!=='let'&&(st.when==='both'||q.status===st.when)&&q.area>=st.lo&&q.area<=st.hi;
+
+// ---- the tower is a real box seen from an angle. shape() redraws it for the current angle,
+// paint() only changes colours and which floors are lifted.
+let turn=-28;
+const P=(X,Y,z=0)=>{const a=turn*Math.PI/180,c=Math.cos(a),n=Math.sin(a);return[+(G.cx+X*c-Y*n).toFixed(1),+(G.cy-(X*n+Y*c)*G.tilt-z).toFixed(1)]};
+const X0=-G.w/2,Y0=-G.d/2,path=a=>'M'+a.map(q=>q.join(' ')).join('L')+'z';
+const flat=(x1,x2,y1,y2,i=0,z=G.step)=>path([P(x1+i,y1+i,z),P(x2-i,y1+i,z),P(x2-i,y2-i,z),P(x1+i,y2-i,z)]);
+const edges=[[[X0,Y0],[-X0,Y0],G.bays,0,-1],[[-X0,Y0],[-X0,-Y0],G.side,1,0],[[-X0,-Y0],[X0,-Y0],G.bays,0,1],[[X0,-Y0],[X0,Y0],G.side,-1,0]];
+svg.innerHTML='<path id="plot" fill="var(--edge)"/>'+order.map(([level,su],f)=>`<g class="floor ${level%2?'odd':''}" role="option" data-f="${f}"><g transform="translate(0,${-f*G.step})"><g class="lift"><path class="hit"/><text class="n">${level}</text>
+  <g class="slide"><path class="slab"/><g class="plan">${su.map((_,i)=>`<path data-s="${i}"/>`).join('')}${su.map(([n,a],i)=>`<text data-t="${i}">${n}<tspan class="${a<520?'m':''}"> ${nf(a)} m²</tspan></text>`).join('')}</g><g class="split"></g><path class="wl"/><path class="wl"/><g class="win">${su.map((_,i)=>`<path data-s="${i}"/>`).join('')}</g><path class="ring"/></g></g></g></g>`).join('')+
+  `<g transform="translate(0,${-order.length*G.step})"><g class="lift" id="roof"><path class="slab"/><path class="wl"/><path class="wl"/></g></g>`;
+const tone=nx=>`color-mix(in srgb,var(--face) ${Math.round((1-nx)*50)}%,var(--side))`;
+function shape(){
+  const a=turn*Math.PI/180,c=Math.cos(a),n=Math.sin(a);
+  // a side is visible when its outward direction points towards us
+  const seen=edges.filter(e=>e[3]*n+e[4]*c<-.001),toneOf=e=>tone(e[3]*c-e[4]*n);
+  const wallOf=(e,h)=>path([P(...e[0],h),P(...e[1],h),P(...e[1],0),P(...e[0],0)]);
+  const corners=[[X0,Y0],[-X0,Y0],[-X0,-Y0],[X0,-Y0]].map(q=>P(...q)),left=corners.reduce((m,q)=>q[0]<m[0]?q:m);
+  const all4=flat(X0,-X0,Y0,-Y0),outline=all4+seen.map(e=>wallOf(e,G.step)).join('');
+  svg.style.setProperty('--rise',((Math.abs(G.w*n)+Math.abs(G.d*c))*G.tilt*.86).toFixed(1));
+  $('plot').setAttribute('d',path([P(X0-8,Y0-8),P(-X0+8,Y0-8),P(-X0+8,-Y0+8),P(X0-8,-Y0+8)]));
+  const walls=(box,h)=>box.querySelectorAll(':scope>.wl').forEach((w,i)=>{const e=seen[i];w.setAttribute('d',e?wallOf(e,h):'');if(e)w.style.fill=toneOf(e)});
+  floors.forEach((g,f)=>{const su=order[f][1],sl=g.querySelector('.slide'),win=su.map(()=>'');let u=X0;
+    g.querySelector('.hit').setAttribute('d',outline+`M${left[0]-44} ${left[1]-G.step}h44v${G.step}h-44z`);
+    g.querySelector('.ring').setAttribute('d',outline);g.querySelector('.slab').setAttribute('d',all4);
+    const num=g.querySelector('.n');num.setAttribute('x',left[0]-12);num.setAttribute('y',left[1]-7);
+    const plan=g.querySelectorAll('.plan [data-s]'),lab=g.querySelectorAll('.plan [data-t]'),ends=[];
+    su.forEach(([,ar],i)=>{const v=u+ar/G.plate*G.w,m=P((u+v)/2,0,G.step);plan[i].setAttribute('d',flat(u,v,Y0,-Y0,3));lab[i].setAttribute('x',m[0]);lab[i].setAttribute('y',m[1]+5);ends.push(v);u=v});
+    walls(sl,G.step);
+    for(const e of seen){const[[ax,ay],[bx,by],N]=e;for(let k=0;k<N;k++){const q=t=>[ax+(bx-ax)*t,ay+(by-ay)*t],l=q((k+.1)/N),m=q((k+.9)/N),x=(l[0]+m[0])/2;
+      win[Math.max(0,ends.findIndex(v=>x<=v+.01))]+=path([P(...l,20),P(...m,20),P(...m,6),P(...l,6)])}}
+    g.querySelectorAll('.win [data-s]').forEach((w,i)=>w.setAttribute('d',win[i]))});
+  const ro=$('roof');ro.querySelector('.slab').setAttribute('d',flat(X0,-X0,Y0,-Y0,0,7));walls(ro,7);
+  wall();
+}
+// turning: drag follows the pointer exactly; the buttons ease to the next eighth of a turn
+let spin=0,goal=turn;
+function turnTo(t,ease){cancelAnimationFrame(spin);goal=t;svg.classList.add('turning');
+  if(!ease||still.matches){turn=t;shape();if(!swing)requestAnimationFrame(()=>svg.classList.remove('turning'));return}
+  const from=turn,t0=performance.now(),ms=300*(+root.style.getPropertyValue('--slow')||1);
+  const step=now=>{const k=Math.min(1,Math.max(0,(now-t0)/ms));turn=from+(t-from)*(1-(1-k)**4);shape();if(k<1)spin=requestAnimationFrame(step);else svg.classList.remove('turning')};spin=requestAnimationFrame(step)}
+let swing=null,justTurned=false;
+const floors=[...svg.querySelectorAll('.floor')];
+
+// ---- splitting a free suite with a movable wall
+const parts=()=>{const q=get(st.floor,st.suite);return[st.cut,q.area-st.cut]};
+function wall(){
+  svg.querySelectorAll('.split').forEach(g=>{if(g.firstChild&&(st.cut===null||g!==floors[st.floor].querySelector('.split')))g.innerHTML=''});
+  if(st.cut===null)return;
+  const q=get(st.floor,st.suite),g=floors[st.floor].querySelector('.split'),k=G.w/G.plate,z=G.step,[a,b]=parts();
+  const x1=X0+order[st.floor][1].slice(0,st.suite).reduce((m,i)=>m+i[1],0)*k,x2=x1+q.area*k,y1=Y0,y2=-Y0,wide=st.way==='x';
+  const m=wide?x1+(x2-x1)*st.cut/q.area:y1+(y2-y1)*st.cut/q.area,mid=(i,j)=>(i+j)/2;
+  if(!g.firstChild)g.innerHTML='<path/><path/><text/><text/><g class="wall"><line class="hit"/><line class="ln"/><circle r="17"/><path class="gr"/></g>';
+  const [p1,p2]=g.querySelectorAll(':scope>path'),t=g.querySelectorAll('text');
+  p1.setAttribute('d',wide?flat(x1,m,y1,y2,2):flat(x1,x2,y1,m,2));p2.setAttribute('d',wide?flat(m,x2,y1,y2,2):flat(x1,x2,m,y2,2));
+  const c1=wide?P(mid(x1,m),0,z):P(mid(x1,x2),mid(y1,m),z),c2=wide?P(mid(m,x2),0,z):P(mid(x1,x2),mid(m,y2),z);
+  const e1=wide?P(m,y1,z):P(x1,m,z),e2=wide?P(m,y2,z):P(x2,m,z),h=[mid(e1[0],e2[0]),mid(e1[1],e2[1])];
+  // keep each label clear of the round handle
+  const roomy=Math.abs(c1[0]-c2[0])>(matchMedia('(max-width:820px)').matches?300:128);
+  [[c1,a,1],[c2,b,2]].forEach(([c,v,n],i)=>{const dx=c[0]-h[0],dy=c[1]-h[1],L=Math.hypot(dx,dy)||1,need=roomy?62:36,f=Math.max(1,need/L);
+    t[i].setAttribute('x',h[0]+dx*f);t[i].setAttribute('y',h[1]+dy*f+5);t[i].textContent=roomy?`${q.name}${n} ${nf(v)} m²`:q.name+n});
+  g.querySelectorAll('line').forEach(l=>{l.setAttribute('x1',e1[0]);l.setAttribute('y1',e1[1]);l.setAttribute('x2',e2[0]);l.setAttribute('y2',e2[1])});
+  g.querySelector('circle').setAttribute('cx',h[0]);g.querySelector('circle').setAttribute('cy',h[1]);
+  g.querySelector('.gr').setAttribute('d',`M${h[0]-3.5} ${h[1]-6}v12M${h[0]+3.5} ${h[1]-6}v12`);
+  if($('p1')){$('p1').textContent=nf(a)+' m²';$('p2').textContent=nf(b)+' m²';$('wall').value=a;$('wall').setAttribute('aria-valuetext',`${a} and ${b} square metres`)}
+}
+const setCut=v=>{const A=get(st.floor,st.suite).area;st.cut=Math.min(A-100,Math.max(100,Math.round(v/10)*10));wall()};
+let drag=null;
+svg.addEventListener('pointerdown',e=>{if(e.button)return;justTurned=false;
+  if(e.target.closest('.wall')){e.preventDefault();
+    // how many m² one pixel is worth along the direction the wall can move, at this angle
+    const a=turn*Math.PI/180,z=svg.getScreenCTM().a,q=get(st.floor,st.suite),v=st.way==='x'?[Math.cos(a),-Math.sin(a)*G.tilt]:[-Math.sin(a),-Math.cos(a)*G.tilt];
+    const per=st.way==='x'?G.plate/G.w:q.area/G.d,l=(v[0]**2+v[1]**2)*z;
+    drag={x:e.clientX,y:e.clientY,at:st.cut,vx:v[0]/l*per,vy:v[1]/l*per};svg.setPointerCapture(e.pointerId)}
+  else swing={x:e.clientX,from:turn,on:false}});
+svg.addEventListener('pointermove',e=>{
+  if(drag)setCut(drag.at+(e.clientX-drag.x)*drag.vx+(e.clientY-drag.y)*drag.vy);
+  else if(swing){const d=e.clientX-swing.x;if(!swing.on){if(Math.abs(d)<6)return;cancelAnimationFrame(spin);swing={x:e.clientX,from:turn,on:true};svg.setPointerCapture(e.pointerId);return}
+    turnTo(swing.from+(e.clientX-swing.x)*.5)}});
+for(const n of['pointerup','pointercancel'])svg.addEventListener(n,()=>{if(swing){justTurned=swing.on;swing=null;if(justTurned)svg.classList.remove('turning')}setTimeout(()=>{drag=null;justTurned=false})});
+svg.addEventListener('pointerleave',()=>{if(swing&&!swing.on)swing=null});
+$('tl').addEventListener('click',()=>turnTo(goal-45,true));$('tr').addEventListener('click',()=>turnTo(goal+45,true));
+
+function paint(){
+  const open=st.floor!==null;
+  floors.forEach((g,f)=>{const on=f===st.floor;
+    g.setAttribute('aria-selected',on);g.tabIndex=f===(open?st.floor:7)?0:-1;
+    const q=order[f][1].map((_,s)=>get(f,s));
+    g.setAttribute('aria-label',`Level ${order[f][0]}: `+q.map(i=>`suite ${i.name} ${i.area} m², ${i.status==='let'?'let':i.status==='free'?'free now':'free from '+i.from}`).join('; '));
+    g.querySelector('.lift').classList.toggle('up',open&&f>st.floor);
+    g.querySelector('.slide').style.transform=on?`translateX(${G.slide}px)`:'';
+    g.querySelectorAll('[data-s]').forEach(e=>{const i=q[e.dataset.s];e.setAttribute('class',on&&+e.dataset.s===st.suite?'sel':hit(i)?i.status:'let')});
+    g.querySelectorAll('[data-t]').forEach(e=>{const i=q[e.dataset.t];e.setAttribute('class',on&&+e.dataset.t===st.suite?'t-sel':hit(i)?'':'t-let')});
+  });
+  $('roof').classList.toggle('up',open);
+  const m=all.filter(hit),w={free:' free now',soon:' free later',both:' free now or later'}[st.when];
+  $('sum').textContent=m.length?`${m.length} ${m.length>1?'suites':'suite'}${w}, ${nf(m.reduce((a,b)=>a+b.area,0))} m² in all. Pick a floor to open the building.`:'No suite fits. Try a wider size range.';
+  $('rtext').textContent=`${nf(st.lo)} to ${nf(st.hi)} m²`;
+  const p=v=>`(22px + (100% - 44px)*${(v-200)/1000})`;
+  $('fill').style.left=`calc${p(st.lo)}`;$('fill').style.right=`calc(100% - ${p(st.hi)})`;
+}
+function card(dir=0){
+  const c=$('card');
+  if(st.floor===null){const m=all.filter(hit).reverse();
+    c.innerHTML=`<h2>Pick a suite</h2><div class="list">${m.map(q=>`<button data-go="${q.f},${q.s}"><span>Level ${q.level}, suite ${q.name}</span><b>${nf(q.area)} m²</b></button>`).join('')||'<p>No suite fits these filters.</p>'}</div>`;return}
+  const q=get(st.floor,st.suite),su=order[st.floor][1],inn=st.pick.includes(q.id),let_=q.status==='let';
+  if(st.cut!==null){c.innerHTML=`<h2>Level ${q.level}, suite ${q.name} in two</h2><div class="two"><div><span>${q.name}1</span><p class="big" id="p1"></p></div><div><span>${q.name}2</span><p class="big" id="p2"></p></div></div>
+    <fieldset class="seg half" id="way"><legend>Which way to split</legend><i style="transform:translateX(${st.way==='x'?0:100}%)"></i><label><input type="radio" name="way" id="wx" value="x" ${st.way==='x'?'checked':''}>Side by side</label><label><input type="radio" name="way" id="wy" value="y" ${st.way==='y'?'checked':''}>Front and back</label></fieldset>
+    <label for="wall">Drag the wall on the plan, or move it here.</label><input type="range" id="wall" min="100" max="${q.area-100}" step="10">
+    <div class="btns"><button class="b p" id="undo">Undo split</button></div>`;wall();return}
+  c.innerHTML=`<h2>Level ${q.level}, suite ${q.name}</h2><p class="big" id="area">${nf(q.area)} m²</p>
+  <dl><div><dt>Available</dt><dd>${let_?'Let':q.from}</dd></div><div><dt>Asking rent</dt><dd>${let_?'Not offered':q.rent+' USD per m² a month'}</dd></div><div><dt>Share of floor</dt><dd>${Math.round(q.area/G.plate*100)}%</dd></div></dl>
+  <div class="btns suites" role="group" aria-label="Suites on this floor">${su.map(([n],s)=>`<button class="b" id="s${s}" data-suite="${s}" aria-pressed="${s===st.suite}">Suite ${n}</button>`).join('')}</div>
+  <div class="btns"><button class="b p" id="add" aria-pressed="${inn}" ${let_||(!inn&&st.pick.length>2)?'disabled':''}>${inn?'✓ Added':st.pick.length>2&&!let_?'3 is the most':'Add to compare'}</button><button class="b" id="cut" ${let_?'disabled':''}>Split</button><button class="b sq" id="down" ${st.floor?'':'disabled'} aria-label="Level down">↓</button><button class="b sq" id="up" ${st.floor<order.length-1?'':'disabled'} aria-label="Level up">↑</button></div>`;
+  if(dir&&!still.matches)$('area').animate({transform:[`translateY(${dir*10}px)`,'none'],opacity:[.2,1]},{duration:240*(+root.style.getPropertyValue('--slow')||1),easing:'cubic-bezier(.22,1,.36,1)'});
+}
+function tray(){
+  document.body.classList.toggle('tray',st.pick.length>0);
+  const box=$('chips');[...box.children].forEach(c=>st.pick.includes(c.dataset.id)||c.remove());
+  st.pick.forEach(id=>{if(box.querySelector(`[data-id="${id}"]`))return;const q=all.find(a=>a.id===id),d=document.createElement('span');d.className='chip';d.dataset.id=id;d.innerHTML=`${id}, ${nf(q.area)} m²<button aria-label="Remove ${id}">×</button>`;box.append(d)});
+  $('cmp').disabled=st.pick.length<2;$('cmp').textContent=st.pick.length<2?'Add one more':'Compare';
+}
+// kb = came from the keyboard: jump straight to the result
+function go(f,s,kb){
+  const old=st.floor;root.classList.toggle('kb',!!kb);
+  st.cut=null;wall();st.floor=f;if(f!==null)st.suite=s??Math.max(0,order[f][1].findIndex((_,i)=>hit(get(f,i))));
+  paint();card(kb||f===null||old===null?0:Math.sign(old-f)||1);
+  if(kb&&f!==null)floors[f].focus();
+}
+svg.addEventListener('click',e=>{if(drag||justTurned||e.target.closest('.split'))return;const g=e.target.closest('.floor');if(!g)return;const f=+g.dataset.f,p=e.target.closest('.plan [data-s]');
+  if(f===st.floor)p?go(f,+p.dataset.s):go(null);else go(f)});
+svg.addEventListener('keydown',e=>{const g=e.target.closest('.floor');if(!g)return;const f=+g.dataset.f,n=order.length-1,
+  t={ArrowUp:Math.min(n,f+1),ArrowDown:Math.max(0,f-1),Home:n,End:0}[e.key];
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();turnTo(goal+(e.key==='ArrowLeft'?-15:15))}
+  else if(t!==undefined){e.preventDefault();go(t,undefined,true)}
+  else if(e.key==='Enter'||e.key===' '){e.preventDefault();go(f,undefined,true)}
+  else if(e.key==='Escape'){go(null,undefined,true);g.focus()}});
+$('card').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const kb=e.detail===0,id=b.id;
+  if(b.dataset.go){const [f,s]=b.dataset.go.split(',').map(Number);go(f,s);if(kb)$('add').focus();return}
+  if(b.dataset.suite)go(st.floor,+b.dataset.suite);
+  else if(id==='up')go(st.floor+1);else if(id==='down')go(st.floor-1);
+  else if(id==='cut'){st.cut=Math.round(get(st.floor,st.suite).area/20)*10;card();$('wall').focus({preventScroll:true});return}
+  else if(id==='undo'){st.cut=null;wall();card();$('cut').focus({preventScroll:true});return}
+  else if(id==='add'){const q=get(st.floor,st.suite).id,neu=!st.pick.includes(q);st.pick=neu?[...st.pick,q]:st.pick.filter(i=>i!==q);tray();card();if(neu&&!kb)fly(q)}
+  const n=$(id);(n&&!n.disabled?n:$(id==='up'?'down':'up')).focus({preventScroll:true})});
+$('card').addEventListener('input',e=>{if(e.target.id==='wall')setCut(+e.target.value);
+  if(e.target.name==='way'){st.way=e.target.value;$('way').querySelector('i').style.transform=`translateX(${st.way==='x'?0:100}%)`;wall()}});
+// the suite itself travels from the plan to its place in the tray
+function fly(id){
+  if(still.matches)return;
+  const a=floors[st.floor].querySelector(`.plan [data-s="${st.suite}"]`).getBoundingClientRect(),c=$('chips').querySelector(`[data-id="${id}"]`),b=c.getBoundingClientRect(),d=document.createElement('div');
+  if(a.bottom<0||a.top>innerHeight)return;
+  const y=innerHeight-12-b.height-3;                 // where the chip rests once the tray is up
+  d.className='fly';d.style.width=b.width+'px';d.style.height=b.height+'px';document.body.append(d);
+  d.animate([{transform:`translate(${a.left+a.width*.25}px,${a.top+a.height*.2}px) scale(${a.width*.5/b.width},${a.height*.6/b.height})`,opacity:.95},{opacity:.95,offset:.7},{transform:`translate(${b.left}px,${y}px) scale(1)`,opacity:0}],{duration:300*(+root.style.getPropertyValue('--slow')||1),easing:'cubic-bezier(.22,1,.36,1)'}).onfinish=()=>d.remove();
+}
+$('seg').addEventListener('change',e=>{st.when=e.target.value;$('seg').querySelector('i').style.transform=`translateX(${+e.target.id[1]*100}%)`;paint();if(st.floor===null)card()});
+for(const k of['lo','hi'])$(k).addEventListener('input',e=>{let v=+e.target.value;v=k==='lo'?Math.min(v,st.hi-20):Math.max(v,st.lo+20);e.target.value=v;st[k]=v;
+  $('lo').style.zIndex=st.lo>700?1:0;paint();if(st.floor===null)card()});
+$('slow').addEventListener('change',e=>root.style.setProperty('--slow',e.target.checked?5:1));
+$('chips').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const id=b.parentNode.dataset.id;st.pick=st.pick.filter(i=>i!==id);tray();card();($('chips').querySelector('button')||$('add')||floors[7]).focus({preventScroll:true})});
+$('cmp').addEventListener('click',()=>{const q=st.pick.map(id=>all.find(a=>a.id===id)),r=(t,f)=>`<tr><th>${t}</th>${q.map(i=>`<td>${f(i)}</td>`).join('')}</tr>`;
+  $('dbody').innerHTML=`<table class="num"><thead><tr><th>Suite</th>${q.map(i=>`<th>${i.id}</th>`).join('')}</tr></thead><tbody>${r('Size, m²',i=>nf(i.area))}${r('Rent per m², USD',i=>i.rent)}${r('Rent a month, USD',i=>nf(i.area*i.rent))}${r('Available',i=>i.from)}</tbody></table>`;$('dlg').showModal()});
+$('close').addEventListener('click',()=>$('dlg').close());
+$('dlg').addEventListener('click',e=>{if(e.target===$('dlg'))$('dlg').close()});
+$('moves').innerHTML=[
+ ['The building opens','Where the floor sits and how it is divided','300 ms','My own, for this building'],
+ ['The building turns under your finger','What is on the other sides','Instant; 300 ms with the buttons','My own, for this building'],
+ ['The wall follows your finger, either way','How big each half becomes, with Undo beside it','Instant','Inspora, meeting rescheduler'],
+ ['Totals change while you drag the size','Which suites still fit','Instant','Inspora, drag to filter'],
+ ['The suite flies into the compare bar','Where your pick is kept','300 ms','Aceternity, expandable card'],
+ ['The big number rolls up or down','Whether you went up or down a floor','240 ms','UxDamini grid, price counter'],
+ ['The white pill slides','Which choice you left and which you took','200 ms','UxDamini grid, List and Board switch'],
+ ['The button presses in and says Added','Your click was heard','120 ms','UxDamini grid, Publish button'],
+ ['Arrow keys jump with no motion','Nothing: speed matters more here','Instant','Emil Kowalski, design engineering notes']
+].map(r=>`<tr><th>${r[0]}</th><td>${r[1]}</td><td class="nowrap">${r[2]}</td><td>${r[3]}</td></tr>`).join('');
+shape();paint();card();tray();
+}
+</script>
+</body>
+</html>
