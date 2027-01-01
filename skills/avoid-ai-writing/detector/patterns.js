@@ -74,7 +74,10 @@ const AIDetector = (() => {
   const HOMOGLYPH_RE = /[Ѐ-ӿͰ-Ͽ]/u;
   const HOMOGLYPH_GLOBAL_RE = /[Ѐ-ӿͰ-Ͽ]/gu;
   const LATIN_LETTER_RE = /\p{Script=Latin}/u;
-  const LATIN_LETTER_GLOBAL_RE = /\p{Script=Latin}/gu;
+  // Dates, versions and ASCII filenames keep internal dots; prose may hard-wrap.
+  // Other sentence punctuation and Markdown/HTML block starts separate units, even
+  // without a space, so unrelated Russian text cannot hide an English word.
+  const SENTENCE_UNIT_GLOBAL_RE = /(?:[^.!?\r\n]|(?<=[A-Za-z0-9_])\.(?=[A-Za-z0-9_])|\r?\n(?![ \t]*(?:\r?\n|(?:[-*+]|#{1,6}|\d+[.)])\s|[><|]|`{3}|~{3}|(?:(?:-+|=+)[\t ]*|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})(?:\r?\n|$)|:?-+:?[\t ]*(?:\|[\t ]*:?-+:?[\t ]*)+(?:\|[\t ]*)?(?:\r?\n|$))))+/g;
   // Words are letter runs; a hyphen splits them, so "API-сервис" stays two
   // words and its Russian half is not swapped.
   const LETTER_RUN_GLOBAL_RE = /[\p{L}\p{M}]+/gu;
@@ -100,6 +103,52 @@ const AIDetector = (() => {
     // A two-unit slice lets the Unicode regex see a supplementary-plane letter.
     return LETTER_END_RE.test(chars.slice(Math.max(0, before - 1), before + 1))
       && LETTER_START_RE.test(chars.slice(after, after + 2));
+  }
+  // The normalization flag counts only zero-width characters inside a word,
+  // the place humanizers put them to break up "delve". A ZWJ in an emoji
+  // sequence and a stray BOM from copy-paste have no letters on both sides,
+  // and a ZWNJ or ZWJ between non-Latin letters is ordinary Persian or Indic
+  // spelling, so none of those count (per-rule FP audit, #528). The
+  // normalization stats still count every stripped character.
+  // Scans whole zero-width runs, so a long run inside a word counts every
+  // character. The neighbours are the base letters on either side of the
+  // run, skipping combining marks (a decomposed "e\u0301" is a letter).
+  // A ZWNJ or ZWJ counts only when a neighbour is Latin or a Latin
+  // lookalike, so Persian and Indic spelling stays clear.
+  const MARK_RE = /\p{M}/u;
+  const LOOKALIKE_CHARS = new Set([...Object.keys(CYRILLIC_LOOKALIKES), ...Object.keys(GREEK_LOOKALIKES)]);
+  const latinish = (c) => c !== undefined && (LATIN_LETTER_RE.test(c) || LOOKALIKE_CHARS.has(c));
+  function baseLetterBefore(text, i) {
+    let j = i;
+    while (j >= 0 && MARK_RE.test(text[j])) j -= 1;
+    if (j < 0) return undefined;
+    const unit = /[\uDC00-\uDFFF]/.test(text[j]) && j > 0 ? text.slice(j - 1, j + 1) : text[j];
+    return /^\p{L}$/u.test(unit) ? unit : undefined;
+  }
+  function baseLetterAfter(text, i) {
+    if (i >= text.length) return undefined;
+    const unit = /[\uD800-\uDBFF]/.test(text[i]) ? text.slice(i, i + 2) : text[i];
+    return /^\p{L}$/u.test(unit) ? unit : undefined;
+  }
+  function zeroWidthInWordCount(text) {
+    let count = 0;
+    let i = 0;
+    while (i < text.length) {
+      if (!ZERO_WIDTH_RE.test(text[i])) { i += 1; continue; }
+      let end = i;
+      while (end < text.length && ZERO_WIDTH_RE.test(text[end])) end += 1;
+      const left = baseLetterBefore(text, i - 1);
+      const right = baseLetterAfter(text, end);
+      if (left && right) {
+        const latinSide = latinish(left) || latinish(right);
+        for (let k = i; k < end; k += 1) {
+          const joiner = text[k] === '\u200C' || text[k] === '\u200D';
+          if (!joiner || latinSide) count += 1;
+        }
+      }
+      i = end;
+    }
+    return count;
   }
 
   function normalizeText(text, sourceMap) {
@@ -137,18 +186,23 @@ const AIDetector = (() => {
     //    text, so only two word shapes are swapped:
     //    - mixed-script words ("pаypal", "dеlve"), anywhere;
     //    - words of two or more letters spelled entirely in lookalike
-    //      letters ("аст" for "act"), when the sentence or line around them
-    //      is not Russian or Greek prose: either Latin letters dominate and
-    //      neither neighbouring word uses Cyrillic or Greek, or every
-    //      Cyrillic and Greek letter in the unit is a lookalike. Deciding
-    //      per unit, not per document, keeps Russian padding from hiding
-    //      such a word in an English sentence.
-    //    Ordinary Russian words contain non-lookalike letters (з, п, и, н);
-    //    short words such as "со" next to other Russian words stay put, and
-    //    one-letter prepositions (с, о, у) are too short.
+    //      letters ("аст" for "act"), when the sentence around them has no
+    //      Russian or Greek in it: every Cyrillic and Greek letter in the
+    //      sentence is a lookalike. Deciding per sentence, not per document,
+    //      keeps Russian padding from hiding such a word in an English
+    //      sentence.
+    //    Sentence punctuation, blank lines and Markdown block starts separate units.
+    //    Internal ASCII-token dots ("07.10", "v1.2", "report.pdf") and a prose
+    //    hard wrap do not end it: cutting there left pieces such as "поста в
+    //    r/StableDiffusion от 07" that looked like Latin text.
+    //    Ordinary Russian words contain non-lookalike letters (з, п, и, л),
+    //    so short Russian words in Russian technical prose ("на Enum",
+    //    "от 07.10") stay put, and one-letter prepositions (с, о, у) are too
+    //    short.
     //    Known limits, because no letter-level rule separates these from
     //    real Russian: a fully substituted word inside or next to Russian
-    //    words ("МЕТА поможет", "пароль: аст") is left alone; a one-letter
+    //    words ("МЕТА поможет", "пароль: аст"), including across prose hard wraps,
+    //    is left alone; a one-letter
     //    lookalike split off by a hyphen ("а-ct") is left alone; and a short
     //    Russian sentence spelled only in lookalike letters ("Он сам.") is
     //    swapped.
@@ -161,21 +215,17 @@ const AIDetector = (() => {
     const letterCount = (word) => (word.match(/\p{L}/gu) || []).length;
     const allLookalike = (word) => letterCount(word) >= 2
       && [...word].every((ch) => lookalikeFor(ch) || !/\p{L}/u.test(ch));
-    out = out.replace(/[^.!?\r\n]+/g, (unit) => {
+    out = out.replace(SENTENCE_UNIT_GLOBAL_RE, (unit) => {
       const scriptLetters = unit.match(HOMOGLYPH_GLOBAL_RE) || [];
-      const latinLetters = (unit.match(LATIN_LETTER_GLOBAL_RE) || []).length;
-      const latinDominant = scriptLetters.length < latinLetters;
       const onlyLookalikes = scriptLetters.length > 0 && scriptLetters.every((ch) => lookalikeFor(ch));
       const words = [...unit.matchAll(LETTER_RUN_GLOBAL_RE)];
       let result = '';
       let last = 0;
-      words.forEach((match, i) => {
+      words.forEach((match) => {
         const word = match[0];
         let next = word;
         if (HOMOGLYPH_RE.test(word)) {
-          const isolated = ![words[i - 1], words[i + 1]].some((w) => w && HOMOGLYPH_RE.test(w[0]));
-          if (LATIN_LETTER_RE.test(word)
-              || (allLookalike(word) && ((latinDominant && isolated) || onlyLookalikes))) {
+          if (LATIN_LETTER_RE.test(word) || (allLookalike(word) && onlyLookalikes)) {
             next = word.replace(HOMOGLYPH_GLOBAL_RE, swapLookalike);
           }
         }
@@ -244,21 +294,20 @@ const AIDetector = (() => {
   // ─── Tier 1: Always flag ───────────────────────────────────────────
   const TIER1 = {
     'delve': 'explore, dig into, look at',
-    'tapestry': 'describe the actual complexity',
+    'tapestry': 'complex structure, rich history',
     'paradigm': 'model, approach, framework',
     'beacon': 'rewrite entirely',
     'robust': 'strong, reliable, solid',
-    'comprehensive': 'thorough, complete, full',
     'cutting-edge': 'latest, newest, advanced',
     'pivotal': 'important, key, critical',
     'meticulous': 'careful, detailed, precise',
     'meticulously': 'carefully, precisely',
     'seamless': 'smooth, easy, without friction',
     'seamlessly': 'smoothly, easily',
-    'game-changer': 'describe what changed',
-    'game-changing': 'describe what changed',
+    'game-changer': 'changes how [X] works',
+    'game-changing': 'changes how [X] works',
     'nestled': 'is located, sits',
-    'vibrant': 'describe what makes it active',
+    'vibrant': 'lively, active',
     'thriving': 'growing, active',
     'bustling': 'busy, active',
     'intricate': 'complex, detailed',
@@ -268,39 +317,199 @@ const AIDetector = (() => {
     'daunting': 'hard, difficult',
     'holistic': 'complete, full, whole',
     'holistically': 'completely, fully',
-    'actionable': 'practical, useful, concrete',
+    'actionable': 'concrete, specific, useful',
     'impactful': 'effective, significant',
     'learnings': 'lessons, findings, takeaways',
-    'synergy': 'describe the combined effect',
-    'synergies': 'describe the combined effect',
+    'synergy': 'combined effect, benefit of working together',
+    'synergies': 'combined effect, benefit of working together',
     'interplay': 'relationship, connection',
-    'symphony': 'describe the coordination',
+    'symphony': 'coordination, balance',
     'embrace': 'adopt, accept, use',
   };
 
   // Multi-word tier 1 phrases
+  // "features" is copula avoidance only as a verb: "the app features a
+  // dashboard". The plural noun ("three new features", a "Features" heading,
+  // "the features we shipped") is ordinary product and technical writing, and
+  // it is most of what the word does in corpus/ (#351). A verb needs a subject
+  // before it and an object after it, so the word counts as a noun when it
+  // opens a sentence, line or list item; follows a determiner, number,
+  // possessive, quantifier, "of", "or" or a compound modifier; or comes
+  // before punctuation, a line break, a preposition, a conjunction, a pronoun
+  // or a verb.
+  // Singular "this", "that" and "each" cannot determine the plural noun:
+  // here they are subjects ("each features a...") or a relative pronoun.
+  const FEATURES_NOUN_BEFORE_RE = /(?:^|[.!?:;(]\s*|(?:^|\n)[ \t]*(?:[-*+>#]+[ \t]*)?|\b(?:the|a|an|these|those|its|their|our|your|my|his|her|of|or|new|key|main|core|top|other|more|most|many|several|some|all|any|few|no|both|only|about|over|just|free|similar|common|specific|distinct|additional|extra|premium|advanced|basic|best|unique|missing|upcoming|existing|latest|major|minor|useful|important|various|different|certain|such|\d+|two|three|four|five|six|seven|eight|nine|ten|whose)\s+|\w['’]s\s+|\w[-/]\w+\s+)$/i;
+  // "on-device" is an object modifier, not the preposition "on".
+  const FEATURES_NOUN_AFTER_RE = /^(?:[ \t]*(?:[.,;:!?()[\]"'’”\n]|$)|\s+(?:of|for|in|on|at|into|and|or|but|nor|are|were|is|was|be|been|being|that|which|who|whose|like|such|to|from|with|without|than|help|helps|helped|let|allow|make|keep|give|provide|enable|offer|save|protect|ensure|improve|reduce|support|remain|vary|need|unlock|bring|include|includes|included|work|works|worked|will|can|could|should|would|may|might|must|do|did|does|have|has|had|we|you|they|i|it)(?![\w-]))/i;
+  // Bare product objects: "we ship features", "teams build features".
+  // A subject is required so noun subjects such as "the ship"/"the build"
+  // still flag. One optional modifier preserves "we ship GPT-5 features".
+  const FEATURES_NOUN_OBJECT_RE = /\b(?:i|we|you|they|teams?|developers?|engineers?|users?|companies|vendors|the\s+(?:release|update))\s+(?:(?:can|could|will|would|should|must)\s+)?(?:ship|ships|shipped|shipping|build|builds|built|building|add|adds|added|adding)\s+(?:[\w./-]+\s+)?$/i;
+  // Leads that make "which/what features" an indirect question (#384): a question
+  // verb that opens its clause ("Decide which...", "we should check which..."),
+  // or which/what at the start of a sentence or list item. A lead word inside a
+  // noun phrase ("a security check which features...") does not count.
+  const FEATURES_QUESTION_LEAD_RE = /(?:^|[.!?:;]\s*|(?:^|\n)[ \t]*(?:[-*+>#]+[ \t]*)?|(?:^|[.!?:;,]\s*|(?:^|\n)[ \t]*(?:[-*+>#]+[ \t]*)?|\b(?:i|we|you|they|he|she|let['’]?s|to|can|could|should|must|will|would|please|just|then|first|now|and|or|but|so)\s+)(?:decide|decides|deciding|choose|choosing|pick|check|checking|see|know|knowing|learn|find\s+out|figure\s+out|work\s+out|identify|determine|ask|asking|asked|tell\s+(?:me|us|them|you)|show\s+(?:me|us|them|you)|understand|explain|wonder|discover|confirm|consider|evaluate|prioritize|about)\s+)(?:which|what)\s+$/i;
+
+  // A lead word after a determiner is a noun ("a track which features...",
+  // "the review which features..."), not a question verb.
+  const FEATURES_LEAD_AS_NOUN_RE = /\b(?:a|an|the|this|that|these|those|my|our|your|their|its|his|her|each|every)\s+[\w-]+\s+(?:which|what)\s+$/i;
+
+  // Subjects that definitively make "features" a verb, avoiding ambiguity with
+  // plural-noun subjects like "The experimental features" or "Security features".
+  const FEATURES_VERB_SUBJECTS = /\b(?:library|tool|app|application|platform|system|language|service|product|update|release|version|site|website|game|device|model|framework|package|plugin|extension|which|what|that|who|it|he|she)\s+$/i;
+
+  function featuresIsNoun(text, index) {
+    const end = index + 'features'.length;
+    const before = text.slice(Math.max(0, index - 40), index);
+    const after = text.slice(end, end + 40);
+    if (FEATURES_NOUN_OBJECT_RE.test(before)) return true;
+    // A recognizable model/version followed by an object article is a
+    // subject: "GPT-5 features a...", "Windows 11 features a...".
+    // Determiner-led counts ("These 3 features a customer requested") and
+    // the explicit object contexts above remain nouns. This is a bounded
+    // context heuristic, not a grammatical parse of every use of the word.
+    const product = /\b([A-Z][\w]*)(?:[-/]\d[\w.-]*|[ \t]+\d+(?:\.\d+)*)[ \t]+$/.exec(before);
+    if (product && !FEATURES_NOUN_BEFORE_RE.test(`${product[1]} `)
+      && /^\s+(?:a|an|the)(?![\w-])/i.test(after)) return false;
+    // A short comma-delimited aside can precede the verb's article-led
+    // object. Strong noun contexts still take priority over punctuation.
+    if (!FEATURES_NOUN_BEFORE_RE.test(before)
+      && /^[ \t]*,[^,\n]{1,80},\s*(?:a|an|the)(?![\w-])/i.test(text.slice(end, end + 110))) return false;
+
+    // "which/what features" is a noun in an indirect question: right after a
+    // question verb ("Decide which features matter") or at the start of a
+    // sentence ("Which features matter most..."). Every other context falls
+    // through to the checks below unchanged, so relative clauses ("a library
+    // which features dashboards") keep their verb finding (#384).
+    if (FEATURES_QUESTION_LEAD_RE.test(before) && !FEATURES_LEAD_AS_NOUN_RE.test(before)) {
+      // If there is no trailing verb (e.g. end of clause), it's the verb case ("Check what features a dashboard and export tools.").
+      // Look past a compound subject and optional appositive for a trailing verb before returning the verb classification.
+      const match = /^\s+(?:a|an|the)\s+[\w-]+\s*(?:(?:and\b|or\b)\s+(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,2}[\w-]+\s*)?(?:([,.!?;])|$)/i.exec(after);
+      if (match) {
+        const predicateRe = /\b(?:can|could|should|will|would|may|might|must|is|are|was|were|has|have|had|do|does|did|include|includes|disable|disables|reject|accept|allow|deny|provide|require|use|make|work|help|give|take|need|become|seem|look|show|offer|support|supports|fail|pass|lack|prefer|choose|prevent|stop)\b/i;
+
+        // If the matched subject ends with a predicate right before the punctuation, 
+        // the predicate was consumed as part of the compound subject.
+        const subjectText = match[0].slice(0, match[1] ? -match[1].length : undefined).trim();
+        const lastWord = subjectText.split(/\s+/).pop();
+        if (predicateRe.test(lastWord)) {
+          return true;
+        }
+
+        if (match[1] === ',') {
+          // If the comma leads into a phrase, limit noun classification to a predicate 
+          // belonging to the article-led subject (after the next comma), excluding predicates inside subordinate clauses.
+          const remainder = text.slice(end + match[0].length, end + 120);
+          // An adverb can sit between the closing comma and the predicate.
+          const remainderPredicateRe = new RegExp(`^[^,]+,\\s*(?:(?:[\\w-]+ly|also|not|never)\\s+){0,2}${predicateRe.source}`, 'i');
+          if (remainderPredicateRe.test(remainder)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      return true;
+    }
+
+    // "The library features support for..." is a verb.
+    // "Security features support for..." is a plural noun subject + verb.
+    if (FEATURES_VERB_SUBJECTS.test(before) && /^\s+support\s+for\b/i.test(after)) {
+      // A nearby quantifier in an earlier clause cannot make a singular pronoun plural.
+      if (/\b(?:it|he|she)\s+$/i.test(before)) return false;
+      const hasPluralDeterminer = /\b(?:these|those|all|some|many|few|various|multiple|several|both)\s+(?:[\w-]+\s+){1,2}$/i.test(before);
+      // Count words modify "features" only when they follow its determiner.
+      // A digit inside a product name ("This Windows 11 app") or a date before
+      // the subject ("In 2024 the library") is not a plural count.
+      const hasPluralCount = /\b(?:the|a|an|this|that|my|our|your|their|its|his|her|each|every)\s+(?:(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen)\s+(?:[\w-]+\s+){1,2}|(?!(?:19|20)\d{2}\s)\d{3,}\s+(?!(?:[\w-]+\s+)?(?:app|release|model|version|update)\s+$)(?:[\w-]+\s+){1,2})$/i.test(before);
+      const extendedAfter = text.slice(end, end + 100);
+      // A predicate inside a relative clause modifying the object (e.g. "teams that connect and remain online")
+      // is not coordinated with the main subject. Limit predicate search to the direct prepositional object.
+      const hasPartitivePlural = /\b(?:all|some|many|most|few|several|both|\d+|two|three|four|five|six|seven|eight|nine|ten)\s+of\s+(?:the|my|our|your|their|its|his|her)\s+(?:[\w-]+\s+){1,3}$/i.test(before);
+      const hasPluralPredicate = /^\s+support\s+for(?:(?!\b(?:that|which|who|whom|whose|where|when)\b)[^.?!;]){0,80}?\b(?:and|but|or|nor)\s+(?:are|were|have|do|reject|accept|allow|deny|provide|require|use|make|work|help|give|take|need|become|seem|look|show|include|offer|support|remain|fail|pass|lack|prefer|choose|prevent|stop)\b/i.test(extendedAfter);
+      const hasForObject = /^\s+support\s+for(?:-|\s+)(?:profit|loops?)\b/i.test(after);
+      // Numeric modifiers and plural cues exclude a singular-subject reading:
+      // "The two platform features..." has plural noun "features".
+      // Do not borrow a determiner across a preposition or conjunction:
+      // "a suite of system features" still has plural noun "features".
+      // "that" can introduce a clause and "which" can determine plural nouns.
+      // A relative pronoun needs its own determiner-led subject evidence.
+      const hasUnambiguousSingular = /\b(?:a|an|this|that|every|each|one)\s+(?:(?!(?:of|for|in|with|and|or|which|what|that|who|two|three|four|five|six|seven|eight|nine|ten|multiple|several|many|few|both|various)\b)[\w-]+\s+){1,3}$/i.test(before)
+        || /\b(?:it|he|she)\s+$/i.test(before)
+        || /\b(?:a|an|this|that|each|every|one)\s+[\w-]+\s+(?:which|that|who)\s+$/i.test(before);
+
+      const hasSingularEvidence = hasUnambiguousSingular
+        || /\b(?:the|my|our|your|their|its|his|her)\s+(?:(?!(?:of|for|in|with|and|or|which|what|that|who|two|three|four|five|six|seven|eight|nine|ten|multiple|several|many|few|both|various)\b)[\w-]+\s+){1,3}$/i.test(before)
+        || /\b(?:the|my|our|your|their|its|his|her)\s+[\w-]+\s+(?:which|that|who)\s+$/i.test(before);
+
+      // Unambiguous singular subjects ("It", "This app") cannot be plural-noun phrases,
+      // so hasForObject ("support for loops") only suppresses ambiguous determiners ("The library").
+      if (!hasPluralDeterminer && !hasPluralCount && !hasPartitivePlural && !hasPluralPredicate && (hasUnambiguousSingular || (!hasForObject && hasSingularEvidence))) {
+        return false;
+      }
+    }
+
+    return FEATURES_NOUN_BEFORE_RE.test(before) || FEATURES_NOUN_AFTER_RE.test(after);
+  }
+
+  // Two Tier 1 words are also terms of art in financial reports (#662). The
+  // checks are lookarounds, not a `skip` function, so the Vale style built
+  // from these tables gets them too. `sense` marks a pattern that passes over
+  // some uses of its word; only the uses it matched are highlighted.
+  //
+  // "Comprehensive income" and "comprehensive loss" are defined accounting
+  // terms, also written "comprehensive (loss) income". In "a comprehensive
+  // income tax guide" the word is an ordinary adjective and flags. The outer
+  // lookarounds keep the whole-token match the single-word table uses.
+  const COMPREHENSIVE_RE = /(?<![\w'-])comprehensive(?![\w'-]|(?:\s{1,4}|[ \t]{0,4}\r?\n[ \t]{1,40})\(?(?:income(?!\s{1,4}tax)|loss(?:es)?(?!\s{1,4}(?:prevention|control|mitigation|reduction|recovery|assessment)))\b)/gi;
+  // The catalog flags "leverage" as a verb. It is a noun after one of these
+  // words ("the leverage", "covenant leverage", "reduce leverage"), before
+  // "ratio", "covenant" or "point", and in a compound ("high-leverage"). The
+  // verb takes an object, so it is also a noun when punctuation, a
+  // preposition, a conjunction, a finite verb or a subject pronoun ("the power
+  // and leverage you can create") comes next, unless a subject, modal or "to"
+  // in front makes it a verb whose object came earlier ("tools you can
+  // leverage."). "Teams leverage and extend the tool" is missed on purpose:
+  // the same shape is a noun in "lowered leverage and raised its dividend". A
+  // line break is not evidence, because hard-wrapped prose breaks between a
+  // verb and its object. Anything else still flags.
+  const LEVERAGE_NOUN_BEFORE = "the|an?|this|its|their|our|your|my|his|her|(?!let['\u2019])\\w+['\u2019]s|of|in|on|with|without|by|from|for|under|"
+    + 'some|any|no|more|less|much|enough|high|higher|low|lower|excess|excessive|maximum|significant|additional|greater|'
+    + 'financial|operating|debt|corporate|household|covenant|net|gross|total|economic|negotiating|bargaining|political|'
+    + 'ha(?:ve|s|d)|us(?:e[sd]?|ing)|gains?|gained|gives?|gave|reduc(?:e[sd]?|ing)|increas(?:e[sd]?|ing)|manag(?:e[sd]?|ing)|measur(?:e[sd]?|ing)|'
+    + '(?:due|subject|exposed|exposure|attributable|relat(?:ed|ing)|respect)\\s{1,4}to';
+  const LEVERAGE_VERB_BEFORE = "to|i|we|you|they|who|can|could|will|would|shall|should|must|may|might|let['\u2019]?s|don['\u2019]?t|not|help|helps";
+  const LEVERAGE_NOUN_AFTER = '\\s{0,4}(?:[.,;:!?)\\]|]|$)|\\s{1,4}(?:of|in|on|at|for|from|by|with|to|as|than|across|over|under|between|during|and|or|i|we|you|they|'
+    + 'is|are|was|were|has|had|will|would|can|could|may|might|should|which|remain(?:s|ed)?|reflect(?:s|ed)|stood|increased|decreased|declined|improved|rose|fell|grew|climbed|dropped|doubled)(?![\\w-])';
+  const LEVERAGE_VERB_RE = new RegExp(
+    `(?<!\\b(?:${LEVERAGE_NOUN_BEFORE})\\s{1,4})(?<![\\w-])leverage(?![\\w-]|['\u2019]s|(?<!\\b(?:i|we|you|they)\\s{1,4}leverage)\\s{1,4}(?:ratio|covenant|point)s?\\b)`
+    + `(?:(?<=\\b(?:${LEVERAGE_VERB_BEFORE})\\s{1,4}leverage)|(?!${LEVERAGE_NOUN_AFTER}))`, 'gi');
+
   const TIER1_PHRASES = [
+    { pattern: COMPREHENSIVE_RE, replace: 'thorough, complete, full', sense: true },
     { pattern: /\bdelve\s+into\b/gi, replace: 'explore, dig into' },
     { pattern: /\blandscape\b/gi, replace: 'field, space, industry', filter: true },
     { pattern: /\brealm\b/gi, replace: 'area, field, domain' },
     { pattern: /\btestament\s+to\b/gi, replace: 'shows, proves' },
-    { pattern: /\bleverag(?:e|es|ing|ed)\b/gi, replace: 'use' },
+    { pattern: LEVERAGE_VERB_RE, replace: 'use', sense: true },
+    { pattern: /\bleverag(?:es|ing|ed)\b/gi, replace: 'use' },
     { pattern: /\bwatershed\s+moment\b/gi, replace: 'turning point, shift' },
-    { pattern: /\bmarking\s+a\s+pivotal\s+moment\b/gi, replace: 'state what happened' },
+    { pattern: /\bmarking\s+a\s+pivotal\s+moment\b/gi, replace: 'changing [X], leading to [Y]' },
     { pattern: /\bthe\s+future\s+looks\s+bright\b/gi, replace: 'cut or say something specific' },
     { pattern: /\bonly\s+time\s+will\s+tell\b/gi, replace: 'cut or say something specific' },
-    { pattern: /\bdespite\s+challenges[^.]*continues?\s+to\s+thrive\b/gi, replace: 'name the challenge and response' },
+    { pattern: /\bdespite\s+challenges[^.]*continues?\s+to\s+thrive\b/gi, replace: 'keeps growing despite [named difficulty], continues to succeed despite [named difficulty]' },
     { pattern: /\bdeep\s+dive\b/gi, replace: 'look at, examine' },
     { pattern: /\bdive\s+into\b/gi, replace: 'look at, examine' },
     { pattern: /\bunpack(?:ing)?\b/gi, replace: 'explain, break down' },
-    { pattern: /\bcomplexities\b/gi, replace: 'name the actual problems' },
+    { pattern: /\bcomplexities\b/gi, replace: 'problems, details' },
     { pattern: /\bthought\s+leader(?:ship)?\b/gi, replace: 'expert, authority' },
     { pattern: /\bbest\s+practices\b/gi, replace: 'what works, proven methods' },
     { pattern: /\bat\s+its\s+core\b/gi, replace: 'cut, just state it' },
     { pattern: /\bin\s+order\s+to\b/gi, replace: 'to', clarity: true },
     { pattern: /\bdue\s+to\s+the\s+fact\s+that\b/gi, replace: 'because', clarity: true },
     { pattern: /\bserves\s+as\b/gi, replace: 'is', clarity: true },
-    { pattern: /\bfeatures\b/gi, replace: 'has, includes', filter: true, clarity: true },
+    { pattern: /\bfeatures\b/gi, replace: 'has, includes', filter: true, clarity: true, skip: featuresIsNoun },
     { pattern: /\bboasts\b/gi, replace: 'has', clarity: true },
     { pattern: /\butiliz(?:e|es|ing|ed)\b/gi, replace: 'use', clarity: true },
     { pattern: /\bshowcas(?:e|es|ing|ed)\b/gi, replace: 'show, demonstrate' },
@@ -339,7 +548,7 @@ const AIDetector = (() => {
     'underpin': 'support, form the basis of',
     'nuanced': 'specific, subtle, detailed',
     'crucial': 'important, key, necessary',
-    'multifaceted': 'describe the actual facets',
+    'multifaceted': 'having several parts, with several aspects',
     'ecosystem': 'system, community, network',
     'myriad': 'many, numerous',
     'plethora': 'many, a lot of',
@@ -352,8 +561,8 @@ const AIDetector = (() => {
     'illuminate': 'clarify, explain, show',
     'elucidate': 'explain, clarify',
     'juxtapose': 'compare, contrast',
-    'transformative': 'describe what changed',
-    'transformation': 'describe what changed',
+    'transformative': 'changes how [X] works',
+    'transformation': 'major change, overhaul',
     'cornerstone': 'foundation, basis, key part',
     'paramount': 'most important, top priority',
     'poised': 'ready, set, about to',
@@ -364,7 +573,14 @@ const AIDetector = (() => {
     'quietly': 'cut, or name the concrete contrast',
     'underpinning': 'basis, foundation',
     'underpinnings': 'basis, foundations',
-    'paradigm-shifting': 'describe what shifted',
+    'paradigm-shifting': 'changes the basic model, changes how [X] is understood',
+    // Evaluative adjectives (#547): Graphite "AI Tells" (2026, industry study,
+    // not peer reviewed) measured these exact forms in GPT and Claude 2025-2026
+    // models. Exact tokens only: "practically" (almost) and "clear" never count.
+    'dependable': 'reliable, consistent (or name the record)',
+    'clearer': 'easier to read, easier to follow (or say what changed)',
+    'practical': 'workable, usable (or name what makes it work)',
+    'steady': 'constant, even, regular (or give the rate)',
   };
 
   // Conditional Tier 2 entries: everyday words whose AI tell is a specific
@@ -444,6 +660,10 @@ const AIDetector = (() => {
     'lets-construction': 2,
     'reasoning-artifact': 6,
     'significance-inflation': 4,
+    // "plays a vital role" / "played a crucial role". Academic and medical
+    // prose uses it legitimately, so it carries the lowest nonzero weight
+    // (#529).
+    'role-inflation': 2,
     'vague-attribution': 5,
     'hollow-intensifier': 2,
     // Issue #82 evidence boundary: this style pattern produced no detector hits
@@ -475,9 +695,11 @@ const AIDetector = (() => {
     'hedge-stack': 6,
     'future-narrative': 12,
     'real-actual-inflation': 5,
-    // Social endorsement / CTA closer. Weighted like formulaic-opener: a
-    // strong single-hit social tell that the length divisor would
-    // otherwise wash out on a short LinkedIn-length post.
+    // Social endorsement / CTA closer. Weighted like formulaic-opener so the
+    // length divisor does not wash out a single hit on a short
+    // LinkedIn-length post. How often models or people write these closers
+    // is unmeasured (references/patterns.md), so this weight is a design
+    // choice, not a measured rate.
     'social-cta-closer': 8,
     // Performed-insight tics: single hits are common in human essays, so
     // weighted like tier2 vocabulary — density does the classifying.
@@ -489,6 +711,19 @@ const AIDetector = (() => {
     // negation chain; the per-piece gate in analyzeText does the rest.
     'negative-parallelism': 4,
     'dev-blog-boilerplate': 3,
+    // Tradeoff-free promise ("without sacrificing quality"). Human marketing
+    // copy makes the same promise, and the measured model lift is small
+    // (2.6x to 7.8x), so it is an edit, not authorship evidence (#506).
+    'tradeoff-free-promise': 0,
+    // Trailing significance participle ("..., highlighting its commitment to
+    // growth"). Human prose ends clauses this way too, and the cited study
+    // counts every participial clause, so it is an edit, not authorship
+    // evidence (#542).
+    'trailing-significance-participle': 0,
+    // "Less like X, more like Y" reframe. It rests on one study of one model
+    // family, and human technical, legal and philosophical prose uses the
+    // frame, so it is style guidance with no authorship weight (#507, #520).
+    'less-more-reframe': 0,
     'formulaic-opener': 8,
     // Speculative scenario opener ("Imagine a world where…"). Weighted like
     // formulaic-opener: a single strong opener tell the length divisor would
@@ -507,7 +742,14 @@ const AIDetector = (() => {
     'fake-casual-prop': 8,
     'title-case-header': 4,
     'parenthetical-hedge': 3,
-    'smart-punct-signature': 6,
+    // House-style typography is a style review prompt, not authorship
+    // evidence. Keep it neutral in both the score and classifier (#351).
+    'smart-punct-signature': 0,
+    // Destination-aware hard wrap (#122): a style/layout finding that only
+    // runs when the caller says the destination renders newlines literally.
+    // Weight 0 like smart-punct-signature — the wrap shape is not evidence
+    // of AI authorship, so it changes no score, probability, or label.
+    'hard-wrap-artifact': 0,
     'punct-distribution': 6,
     'fnword-trigram-entropy': 5,
     'cross-para-burstiness': 5,
@@ -553,10 +795,10 @@ const AIDetector = (() => {
   // ─── Chatbot artifacts ─────────────────────────────────────────────
   const CHATBOT_ARTIFACTS = [
     /\bi\s+hope\s+this\s+helps\b/gi,
-    /\bcertainly!\b/gi,
-    /\babsolutely!\b/gi,
-    /\bgreat\s+question!\b/gi,
-    /\bexcellent\s+point!\b/gi,
+    /\bcertainly!/gi,
+    /\babsolutely!/gi,
+    /\bgreat\s+question!/gi,
+    /\bexcellent\s+point!/gi,
     /\bfeel\s+free\s+to\s+reach\s+out\b/gi,
     /\blet\s+me\s+know\s+if\s+you\s+need\s+anything\b/gi,
     /\bin\s+this\s+article,?\s+we\s+will\s+explore\b/gi,
@@ -616,8 +858,23 @@ const AIDetector = (() => {
   const SIGNIFICANCE_INFLATION = [
     /\bmarking\s+a\s+(?:pivotal|significant|important)\s+moment\b/gi,
     /\ba\s+watershed\s+moment\s+for\b/gi,
-    /\bin\s+the\s+evolution\s+of\b/gi,
+    // Require an inflating word before "in the evolution of" (the bare phrase
+    // is allowed for literal uses like "a key stage in the evolution of the
+    // vertebrate eye"). See issue #212.
+    /\b(?:moment|milestone|chapter|era|turning\s+point|watershed|inflection\s+point|leap|role|new\s+phase)\s+in\s+the\s+evolution\s+of\b/gi,
     /\ba\s+(?:pivotal|defining)\s+moment\s+in\b/gi,
+  ];
+
+  // ─── Role inflation (#529) ─────────────────────────────────────────
+  // "Embedded systems play a vital role in daily life." Only "vital" and
+  // "crucial" are listed: "key", "important", "significant" and "major" are
+  // the plain way to rank a cause or a contributor. The article must be
+  // singular "a", so "plays the crucial role of Iago" stays clean. A hyphen after the
+  // noun means a longer word ("a crucial role-playing character").
+  // Each gap may hold one line wrap but not a blank line, so a match never
+  // spans two paragraphs.
+  const ROLE_INFLATION = [
+    /\bplay(?:s|ed|ing)?(?:[^\S\r\n]+(?:(?:\r\n?|\n)[^\S\r\n]*)?|(?:\r\n?|\n)[^\S\r\n]*)a(?:[^\S\r\n]+(?:(?:\r\n?|\n)[^\S\r\n]*)?|(?:\r\n?|\n)[^\S\r\n]*)(?:vital|crucial)(?:[^\S\r\n]+(?:(?:\r\n?|\n)[^\S\r\n]*)?|(?:\r\n?|\n)[^\S\r\n]*)(?:role|part)\b(?!-)/gi,
   ];
 
   // ─── Vague attributions ────────────────────────────────────────────
@@ -626,6 +883,13 @@ const AIDetector = (() => {
     /\bstudies\s+(?:show|suggest|indicate)\b/gi,
     /\bresearch\s+(?:shows|suggests|indicates)\b/gi,
     /\bindustry\s+leaders\s+(?:agree|believe|say)\b/gi,
+    // An unnamed industry source in subject position (#529). The verb list
+    // keeps an industry that reports something ("the industry reports
+    // earnings") clean. A source between noun and verb ("reports from the
+    // energy office show") also stays clean, but an owner or date in front
+    // ("Acme's industry analysts say") still flags: no lookbehind, because
+    // these regexes also build the RE2-based Vale style.
+    /\bindustry\s+(?:reports|analysts|observers|insiders)\s+(?:suggest|say|show|indicate|believe|agree)\b/gi,
   ];
 
   // ─── Hollow intensifiers ──────────────────────────────────────────
@@ -715,21 +979,25 @@ const AIDetector = (() => {
 
   // Unfilled slot-fill placeholders. Catches the canonical "[Your Name]"
   // family plus dated stubs and HTML/MD comments with placeholder verbs.
+  // The text of a Markdown link ("[Add a plugin](docs/plugins.md)") is real
+  // content, so the bracket forms skip a bracket followed by a link target.
+  // A target that is itself a stub ("[Insert source](URL)") or a bare dummy
+  // address ("[Your Name](https://example.com)", "https://URL") still flags.
   const AI_PLACEHOLDERS = [
     // Directive stubs ("[Your Name]", "[INSERT SOURCE URL]",
     // "[Describe the specific section]") — verb-led, the user was
     // told to fill in.
-    /\[(?:Your|Insert|Add|Enter|Describe|Specify|Choose|Pick)[^\]\n]{1,80}\]/gi,
+    /\[(?:Your|Insert|Add|Enter|Describe|Specify|Choose|Pick)[^\]\n]{1,80}\](?!\((?!<?(?:https?:\/\/(?!localhost\b)[^)\s\/.:>]{1,100}|(?:https?:\/\/|mailto:)?[^)\s\/]{0,100}\b(?:example\.(?:com|org|net)|your[\w-]{0,60}\.\w{1,20}))\/?>?(?:\s{1,3}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'))?\))(?=[^)\s]{0,500}?[./:#][^)\s>./:#])[^)\s]{1,2000}(?:\s{1,3}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'))?\))/gi,
     // Noun-only template variables common in AI-generated email or
     // letter boilerplate. Match the bare noun OR noun + qualifier.
     // Conservative list: only nouns that almost never appear as
     // bracketed real content (citation refs, code identifiers, etc.
     // are excluded because they typically contain dots, slashes,
     // hyphens, or version numbers).
-    /\[(?:Recipient|Sender|Topic|Subject|Salutation|Closing|Position|Department|Project Name|Company Name|Date)(?:\s+[^\]\n]{0,60})?\]/gi,
+    /\[(?:Recipient|Sender|Topic|Subject|Salutation|Closing|Position|Department|Project Name|Company Name|Date)(?:\s+[^\]\n]{0,60})?\](?!\((?!<?(?:https?:\/\/(?!localhost\b)[^)\s\/.:>]{1,100}|(?:https?:\/\/|mailto:)?[^)\s\/]{0,100}\b(?:example\.(?:com|org|net)|your[\w-]{0,60}\.\w{1,20}))\/?>?(?:\s{1,3}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'))?\))(?=[^)\s]{0,500}?[./:#][^)\s>./:#])[^)\s]{1,2000}(?:\s{1,3}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'))?\))/gi,
     // All-caps directive forms ("[INSERT X]", "[FILL IN]") — the
     // uppercase tells you it's a slot, not real content.
-    /\[(?:INSERT|FILL\s+IN|ADD|TODO|TBD|PLACEHOLDER)[^\]\n]{0,80}\]/g,
+    /\[(?:INSERT|FILL\s+IN|ADD|TODO|TBD|PLACEHOLDER)[^\]\n]{0,80}\](?!\((?!<?(?:[Hh][Tt][Tt][Pp][Ss]?:\/\/(?!localhost\b)[^)\s\/.:>]{1,100}|(?:[Hh][Tt][Tt][Pp][Ss]?:\/\/|mailto:)?[^)\s\/]{0,100}\b(?:[Ee][Xx][Aa][Mm][Pp][Ll][Ee]\.(?:[Cc][Oo][Mm]|[Oo][Rr][Gg]|[Nn][Ee][Tt])|[Yy][Oo][Uu][Rr][\w-]{0,60}\.\w{1,20}))\/?>?(?:\s{1,3}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'))?\))(?=[^)\s]{0,500}?[./:#][^)\s>./:#])[^)\s]{1,2000}(?:\s{1,3}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'))?\))/g,
     // Date stubs.
     /\b(?:19|20)\d{2}-XX-XX\b/g,
     /\bXX\/XX\/(?:19|20)\d{2}\b/g,
@@ -758,16 +1026,51 @@ const AIDetector = (() => {
 
   // ─── Template phrases ──────────────────────────────────────────────
   const TEMPLATE_PHRASES = [
-    /\ba\s+\w+\s+step\s+(?:towards?|forward\s+for)\b/gi,
+    // template-phrase: only vague-praise adjectives. "a first step towards the full API",
+    // "a small step towards cutting our storage bill" stay clean.
+    /\ban?\s+(?:meaningful|significant|major|crucial|important|big|huge|bold|giant|monumental|pivotal|critical|key|vital|massive|tremendous|substantial|decisive|landmark|historic|exciting|transformative)\s+step\s+(?:towards?|forward)\b/gi,
     /\bwhether\s+you'?re\s+\w+\s+or\s+\w+/gi,
     /\bi\s+recently\s+had\s+the\s+pleasure\s+of\b/gi,
   ];
 
   // ─── False concession ──────────────────────────────────────────────
+  // "While X is impressive, Y remains a challenge" and "Although X has made
+  // strides, Y is still an open question" only read as the AI tell when both
+  // halves are vague: an opener that concedes nothing specific, paired with a
+  // close that names no actual gap. The subject (X) is widened past a single
+  // word — "while the underlying model architecture is impressive" is as
+  // hollow as "while it is impressive" — but stays inside one clause (no
+  // comma or sentence punctuation) so the opener cannot reach across clauses.
+  // The close is required in the same sentence: a bare opener followed by a
+  // concrete, specific continuation ("...at this scale, our write pattern is
+  // append-only, so we moved the hot table to a log-structured store
+  // instead") is ordinary technical writing, not the empty frame. See #211.
+  // "Despite X challenges" is dropped entirely: alone it is too common a
+  // shape in ordinary prose to carry the tell.
+  // The close must also follow a clause separator (comma, semicolon or
+  // colon): without one, "While the model is impressive and remains a
+  // challenge to maintain, we plan to replace it next month" matched both
+  // phrases inside the opening clause and never looked at the concrete main
+  // clause that followed. See #359.
+  // Stop at the next clause separator too: a concrete continuation followed
+  // by a later vague phrase is not the empty two-half frame.
+  const FALSE_CONCESSION_SUBJECT = "[^,;:.!?\\n]{1,60}?";
+  // Known limit: a period inside an abbreviation ("U.S.", "e.g.") ends the
+  // gap the same as a real sentence boundary would, so a close on the far
+  // side of one is deliberately missed to keep that boundary guarantee;
+  // only a comma, semicolon or colon counts as the clause separator #359
+  // requires.
+  const FALSE_CONCESSION_GAP = "[^,;:.!?\\n]{0,80}?[,;:]\\s*[^,;:.!?\\n]{0,80}?";
+  const FALSE_CONCESSION_VAGUE_CLOSE =
+    "(?:remains?\\s+a\\s+challenge" +
+    "|(?:is|are)\\s+still\\s+an?\\s+open\\s+questions?" +
+    "|there\\s+(?:is|are)\\s+still\\s+work\\s+to\\s+do" +
+    "|remains?\\s+unanswered)\\b";
   const FALSE_CONCESSION = [
-    /\bwhile\s+\w+\s+is\s+impressive\b/gi,
-    /\balthough\s+\w+\s+has\s+made\s+strides\b/gi,
-    /\bdespite\s+\w+\s+challenges?\b/gi,
+    new RegExp("\\bwhile\\s+" + FALSE_CONCESSION_SUBJECT + "\\s+is\\s+impressive\\b" +
+      FALSE_CONCESSION_GAP + FALSE_CONCESSION_VAGUE_CLOSE, 'gi'),
+    new RegExp("\\balthough\\s+" + FALSE_CONCESSION_SUBJECT + "\\s+has\\s+made\\s+strides\\b" +
+      FALSE_CONCESSION_GAP + FALSE_CONCESSION_VAGUE_CLOSE, 'gi'),
   ];
 
   // ─── Rhetorical question openers ───────────────────────────────────
@@ -951,7 +1254,8 @@ const AIDetector = (() => {
     /(?:['\u2019]s|\b(?:is|was|are|were))\s+the\s+(?:whole|entire)\s+(?:point|game|ballgame|trick|pitch|idea|play|business\s+model|value\s+proposition)\b/gi,
     /\b(?:that|this)(?:['\u2019]s|\s+(?:is|was))\s+the\s+part\s+(?:that|I|you|we|nobody|no\s+one|most\s+people)\b/gi,
     /\bthe\s+only\s+[\w'\u2019-]+\s+that\s+(?:matters|counts)\b/gi,
-    /\bis\s+dead\s*[.;,:\u2013\u2014]\s*long\s+live\b/gi,
+    // "X is dead; long live Y" also names an essay or a literal succession
+    // announcement. Whether the contrast earns its place needs reading (#351).
     /\b(?:that|this)(?:['\u2019]s|\s+(?:is|was))\s+why\s+[^.!?\n]{0,60}\s+mattered\b/gi,
   ];
 
@@ -1012,20 +1316,65 @@ const AIDetector = (() => {
   // The restated pronoun is the gate. "not only X but (also) Y" and "not X
   // but Y" are ordinary correlatives and are not matched: on the human
   // control corpus "not only ... but" appeared 16 times in 143k human words
-  // against 5 in 115k machine words. X is capped at 80 characters with no
-  // comma or sentence punctuation, so a frame cannot reach across clauses.
+  // against 5 in 115k machine words. X starts on a non-space, so the gap
+  // before it cannot make the scan quadratic, and is capped at 80 characters
+  // with no comma or sentence punctuation, so a frame cannot reach across
+  // clauses.
   const NP_NEG = "(?:\\b(?:is|are|was|were)(?:n['\\u2019]t|\\s+not)|\\b(?:it|this|that|they|he|she|we|you)['\\u2019](?:s|re)\\s+not)";
   const NP_MINIMIZER = "(?:just|merely|simply)";
-  const NP_BODY = "[^,;:.!?\\n\\u2014\\u2013]{1,80}?";
+  const NP_BODY = "(?=\\S)[^,;:.!?\\n\\u2014\\u2013]{1,80}?";
   const NP_JOIN = "(?:\\s*[,;:]|\\s*[\\u2014\\u2013]|\\s+--)\\s*";
   const NP_RESTATE = "(?:it|this|that|they)(?:['\\u2019](?:s|re)|\\s+(?:is|are|was|were))\\b";
   const NEGATIVE_PARALLELISM_REVEAL = [
     new RegExp(NP_NEG + "\\s+" + NP_MINIMIZER + "\\s+" + NP_BODY + NP_JOIN + NP_RESTATE, 'gi'),
   ];
   const NEGATIVE_PARALLELISM_CONTRAST = [
-    new RegExp(NP_NEG + "\\s+(?!" + NP_MINIMIZER + "\\b)" + NP_BODY + NP_JOIN + NP_RESTATE, 'gi'),
+    // "just" is a minimizer only when an X follows it (#532): the reveal above takes that case.
+    // "isn't just, it's ..." and "isn't just-in-time X, it's ..." are plain contrast frames.
+    new RegExp(NP_NEG + "\\s+(?!" + NP_MINIMIZER + "\\s+[^\\s,;:.!?\\u2014\\u2013])" + NP_BODY + NP_JOIN + NP_RESTATE, 'gi'),
     // Split-sentence reveal: the restatement opens the next sentence.
     new RegExp(NP_NEG + "\\s+" + NP_MINIMIZER + "\\s+" + NP_BODY + "[.!]\\s+" + NP_RESTATE, 'gi'),
+  ];
+  // Minimizer contrasts (#505): "rather than merely / simply / just" and the
+  // copular "is not simply". Each can dismiss a weaker reading nobody
+  // proposed, but technical, legal and philosophical prose uses one for a real
+  // contrast ("the compiler emits a warning rather than simply aborting"), so
+  // a minimizer is gated like a contrast: it flags only when another frame
+  // starts nearby or when the text holds two or more minimizers. A single one
+  // passes. Bare "rather than" and "X, not Y" are not matched at all. A "not
+  // simply" that starts a full reveal or contrast frame is that frame.
+  //
+  // The copular form skips:
+  //   correlatives  "is not simply X but / nor / yet / though Y", ", rather Y" or a
+  //                 semicolon later in the clause (within 160 characters; one
+  //                 line break, a dot inside a token such as "U.S", and a
+  //                 dot after a listed abbreviation such as "Sec." do not end
+  //                 the clause). The human
+  //                 control corpus holds "The luxuriously rich are not simply
+  //                 kept comfortably warm, but unnaturally hot" (Thoreau, 1854).
+  //   idioms        "simply connected / typed / supported / transitive ...",
+  //                 where "simply" is a technical term, not a minimizer.
+  const NP_SIMPLY_IDIOM = "(?:connected|typed|supported|transitive|transitively|ordered|closed|normal|solvable|laced|reducible|graded|periodic|generated|convergent)";
+  const NP_ABBREV = "(?:u\\.s\\.c|u\\.s|u\\.k|e\\.g|i\\.e|etc|vs|v|sec|secs|art|no|nos|cf|inc|ltd|co|corp|mr|mrs|ms|dr|prof|st|ch|para|fig|al|approx|dept|ed|eds|vol|pp|p)";
+  // A clause character: anything but sentence or clause punctuation and line
+  // ends; a dot before a letter or digit ("U.S", "v1.2", not ".)" or ".**");
+  // any other dot after a listed abbreviation; a colon between digits ("10:30");
+  // and one line break in LF, CRLF or CR-only text, but not a blank line.
+  // No two branches may match the same character, or scan time doubles with
+  // each one.
+  const NP_CLAUSE_CHAR = "(?:[^.!?;:\\r\\n]|\\.(?=[a-z0-9])|(?<=\\b" + NP_ABBREV + ")\\.(?![a-z0-9])|(?<=\\d):(?=\\d)|(?:\\r\\n|\\r|\\n)(?![ \\t]*(?:\\r\\n|\\r|\\n)))";
+  // "rather" is a correlative only at the head of a clause and never in
+  // "rather than", which is the other minimizer form.
+  const NP_CORRELATIVE = "(?:\\b(?:but|nor|though|yet)\\b|;|[,\\u2014\\u2013]\\s*rather\\b(?!\\s+than\\b))";
+  const NEGATIVE_PARALLELISM_MINIMIZER = [
+    /\brather\s+than\s+(?:merely|simply|just)\b/gi,
+    new RegExp(
+      NP_NEG + "\\s+simply\\b(?![\\s-]+" + NP_SIMPLY_IDIOM + "\\b)" +
+      // X must hold a word character (#532): a masked HTML comment leaves only blanks.
+      "(?=[^,;:.!?\\u2014\\u2013]{0,160}?\\w)" +
+      "(?!" + NP_CLAUSE_CHAR + "{0,160}" + NP_CORRELATIVE + ")",
+      'gi'
+    ),
   ];
   // Two frames pair when their starting sentences are at most this many
   // sentences apart: the same sentence, the next, or the one after.
@@ -1033,15 +1382,21 @@ const AIDetector = (() => {
   // A blank line in LF, CRLF, or CR-only text.
   const NP_PARAGRAPH_BREAK = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r|\n)/;
 
-  // Reveals always flag. A contrast flags only when some other frame, reveal
-  // or contrast, starts nearby. Sentence indexes come from the same coarse
-  // splitter the highlight regions use.
-  function negativeParallelismIssues(text, reveals, contrasts) {
-    // Apply the proximity gate to the same distinct frames the caller reports.
-    const distinctReveals = deduplicateIssues(reveals);
-    const distinctContrasts = deduplicateIssues(contrasts);
-    if (distinctContrasts.length === 0 || distinctReveals.length + distinctContrasts.length < 2) return distinctReveals;
-    const frames = [...distinctReveals, ...distinctContrasts];
+  // Reveals always flag. A contrast or a minimizer flags only when another
+  // frame with different text (a distinct finding) starts nearby; minimizers
+  // also flag when the text holds two or more of them. Pairing runs on every
+  // raw match position, and only the output is deduplicated, so a repeated
+  // frame earlier in the text cannot hide a later pair (#520). Every kept
+  // position is recorded in highlightAt, so highlights use the matched spans
+  // rather than every later occurrence of a short string. Sentence indexes come
+  // from the same coarse splitter the highlight regions use.
+  function negativeParallelismIssues(text, reveals, contrasts, minimizers = [], highlightAt = null) {
+    const frames = [
+      ...reveals.map((issue) => ({ issue, kind: 'reveal' })),
+      ...contrasts.map((issue) => ({ issue, kind: 'contrast' })),
+      ...minimizers.map((issue) => ({ issue, kind: 'minimizer' })),
+    ];
+    if (frames.length === 0) return [];
     const starts = splitSentenceSpans(text).map(([start]) => start);
     const sentenceOf = (index) => {
       let lo = 0;
@@ -1053,25 +1408,118 @@ const AIDetector = (() => {
       }
       return lo;
     };
-    const sentences = frames.map((frame) => sentenceOf(frame.index));
+    const sentences = frames.map((frame) => sentenceOf(frame.issue.index));
     // Paired frames must also share a paragraph: no blank line between them.
     const sameParagraph = (a, b) => !NP_PARAGRAPH_BREAK.test(text.slice(Math.min(a, b), Math.max(a, b)));
-    const paired = distinctContrasts.filter((contrast, c) => {
-      const i = distinctReveals.length + c;
-      return sentences.some((other, j) =>
-        j !== i
-        && frames[j].index !== contrast.index
-        && Math.abs(other - sentences[i]) <= NP_WINDOW_SENTENCES
-        && sameParagraph(frames[j].index, contrast.index));
-    });
-    return [...distinctReveals, ...paired].sort((a, b) => a.index - b.index);
+    const key = (issue) => issue.text.toLowerCase();
+    const paired = (i) => frames.some((other, j) =>
+      j !== i
+      && key(other.issue) !== key(frames[i].issue)
+      && Math.abs(sentences[j] - sentences[i]) <= NP_WINDOW_SENTENCES
+      && sameParagraph(other.issue.index, frames[i].issue.index));
+    const repeatedMinimizers = minimizers.length >= 2;
+    const kept = frames
+      .filter((frame, i) => frame.kind === 'reveal'
+        || (frame.kind === 'minimizer' && repeatedMinimizers)
+        || paired(i))
+      .map((frame) => frame.issue)
+      .sort((a, b) => a.index - b.index);
+    const out = [];
+    const firstByKey = new Map();
+    for (const issue of kept) {
+      const k = key(issue);
+      const first = firstByKey.get(k);
+      if (first) {
+        if (highlightAt) highlightAt.get(first).push(issue.index);
+        continue;
+      }
+      firstByKey.set(k, issue);
+      if (highlightAt) highlightAt.set(issue, [issue.index]);
+      out.push(issue);
+    }
+    return out;
   }
+
+  // ─── Tradeoff-free promises (#506) ─────────────────────────────────
+  // "Ship faster without sacrificing quality." A benefit with a denial of
+  // cost that never says what the cost was or how it was avoided. Only
+  // "sacrificing" and "compromising" are matched, and only before one of a
+  // closed list of abstract qualities, so a concrete object ("without
+  // compromising the confidentiality obligations in section 4") stays clean.
+  // The quality noun must end its phrase: a following word has to be a
+  // conjunction or preposition, so a listed noun that modifies a concrete
+  // head ("security deposit", "control panel") does not match. "without
+  // losing" and "without requiring" have too many literal uses (data,
+  // downtime) and stay judgment-only.
+  const TFP_QUALITY = "(?:quality|performance|security|flexibility|speed|control|accuracy|reliability)";
+  const TFP_NEXT_OK = "(?:and|or|nor|of|for|in|on|at|as|to|by|from|with|while|when|whether|even|across|under|over|during|through|so|because|since)";
+  // One line break counts as a space, so a hard-wrapped "security\ndeposit"
+  // stays clean; a blank line ends the paragraph and the phrase.
+  const TFP_GAP = "(?:[ \\t]+|[ \\t]*(?:\\r\\n|\\r|\\n)[ \\t]*)";
+  const TRADEOFF_FREE_PROMISE = [
+    new RegExp(
+      "\\bwithout\\s+(?:sacrificing|compromising)\\s+(?:on\\s+)?(?:(?:the|its|your|their|our|any)\\s+)?" +
+      TFP_QUALITY + "(?![\\w'\\u2019-])(?!" + TFP_GAP + "(?!" + TFP_NEXT_OK + "\\b)[a-z])",
+      'gi'
+    ),
+  ];
+
+  // ─── Trailing significance participle (#542) ───────────────────────
+  // "The city opened a second rail line in 2019, highlighting its commitment
+  // to sustainable growth." One participle clause tacked onto a fact to say
+  // what the fact means. Swapping the participle ("showcasing" -> "showing")
+  // leaves the shape. The match is the comma, one of a closed list of
+  // participles, and an abstract significance noun within five words with no
+  // clause punctuation between them. The noun must end its phrase, as for
+  // tradeoff-free promises: "importance sampling", "role identifier" and
+  // "legacy field" name a concrete head and stay clean. The noun is the test: "ensuring that two
+  // workers never claim the same job", "closing the door quietly" and
+  // "highlighting lines that contain the word error" name a concrete
+  // consequence or action and never reach a listed noun. "ensuring" and
+  // "fostering" are too often literal to list.
+  const TSP_VERB = "(?:highlighting|underscoring|underlining|emphasi[sz]ing|reflecting|showcasing|symboli[sz]ing|signall?ing|showing|demonstrating|illustrating|providing" + TFP_GAP + "evidence" + TFP_GAP + "of)";
+  const TSP_NOUN = "(?:commitment|importance|significance|influence|legacy|role|appeal|dedication)";
+  // "reflecting on his role as captain", "showing no interest in the role",
+  // "demonstrating how the role works" are literal, not significance glosses.
+  const TSP_NOT_LITERAL = "(?!(?:on|upon|about|that|how|whether|what|why|when|where|no|little|any|not)\\b)";
+  const TSP_WORD = "[^\\s,;:.!?()\\u2014\\u2013]+";
+  const TRAILING_SIGNIFICANCE_PARTICIPLE = [
+    new RegExp(
+      "," + TFP_GAP + TSP_VERB + TFP_GAP + TSP_NOT_LITERAL + "(?:" + TSP_WORD + TFP_GAP + "){0,5}?" + TSP_NOUN +
+      "(?![\\w'\\u2019-])(?!" + TFP_GAP + "(?!" + TFP_NEXT_OK + "\\b)[a-z])",
+      'gi'
+    ),
+  ];
+
+  // ─── "Less like X, more like Y" reframes (#507) ────────────────────
+  // "Onboarding now feels less like a checklist and more like a guided tour."
+  // The joined frame moves a thing from a plain category into a flattering
+  // one without saying what changed. X is capped at 40 characters with no
+  // clause punctuation or line break: the stock frame swaps two short
+  // categories, and a longer X is usually a real argument. Both halves use
+  // the same preposition (like / like, about / about, as / as), so "less
+  // about the score and more like fans" is not the frame. Each gap is at most
+  // three whitespace characters, so a long space run cannot make the scan
+  // quadratic. Quoted speech is masked before matching. A real comparison
+  // followed by its concrete difference ("less like teaching and more like
+  // crowd control: forty students, one room, no aide") still matches; that
+  // residue is accepted and left to the skill's judgment. No backreference:
+  // the Vale port joins tokens, which would renumber a capture group.
+  const LMR_X = "\\s{1,3}[^,.;:!?\\n]{1,40}?,?\\s{1,3}(?:and|but)\\s{1,3}more\\s{1,3}";
+  const LESS_MORE_REFRAME = [
+    new RegExp("\\bless\\s{1,3}(?:like" + LMR_X + "like|about" + LMR_X + "about|as" + LMR_X + "as)\\b", 'gi'),
+  ];
 
   // ─── Dev-blog boilerplate ──────────────────────────────────────────
   // Stock simplicity slogans from developer marketing. Adapted from
   // Simon Willison's LLM cliché highlighter.
   const DEV_BLOG_BOILERPLATE = [
-    /\bit\s+just\s+works\b(?!\s+out\b(?![-\s]+of[-\s]+the[-\s]+box\b))/gi,
+    // Separators inside "out of the box": ASCII hyphen or whitespace, plus the
+    // Unicode hyphens U+2010 and U+2011 and the en dash U+2013 that editors
+    // and autocorrect substitute for a hyphen (#140). The em dash and U+2015
+    // mark a break ("…works out—of the box office take…"), not a compound, and
+    // U+2012 is a figure dash for digit groups, so those stay excluded.
+    /\bit\s+just\s+works\b(?!\s+out\b(?![-\s‐‑–]+of[-\s‐‑–]+the[-\s‐‑–]+box\b))/gi,
     /\bzero[-\s]config(?:uration)?\b/gi,
     /\bsane\s+defaults\b/gi,
     /\b(?:hold|fit|fits|holds)\s+in\s+your\s+head\b/gi,
@@ -1085,6 +1533,460 @@ const AIDetector = (() => {
   // Must accept exactly what TITLE_CASE_HEADER accepts, or the prefix survives
   // into the token count and reintroduces the ##-as-token bug.
   const MD_HEADING_PREFIX = /^#{1,6}[ \t]+/;
+
+  // A fenced code block opened on a list item's own line (#481), read
+  // fail-closed. CommonMark's block structure is not modelled here; only one
+  // unambiguous shape is recognized, and any document with a construct that
+  // could change how that shape renders gets no list-item fences at all, so
+  // every pass reads it exactly as it did before #481.
+  //
+  // The shape: an opener line of 0-3 spaces, a bullet ("-", "*", "+") or
+  // ordered marker ("1." / "1)", up to nine digits), 1-4 spaces, then a
+  // backtick or tilde run (a backtick fence's info string may not hold a
+  // backtick). It is the first line of the text, follows a blank line, follows
+  // another item line of the same simple list: the same indent and
+  // the same marker (bullet character, or ordered delimiter), in a run of
+  // item lines that itself began at the start of the text or after a blank
+  // line (a deeply nested item-shaped line, four or more columns of spaces
+  // inside an open parent item and 0-3 columns past that parent's content
+  // column, stays in the parent list rather than breaking its run), follows an ATX heading (0-3 spaces, 1-6 "#" characters, then a
+  // space or line end; CommonMark terminates an ATX heading on its own line,
+  // so a list on the next line interrupts nothing), follows indented code:
+  // a line of four or more columns of spaces
+  // then text, in a run that itself began at the start of the text or after a
+  // blank line, which CommonMark ends at the opener (a list there needs no
+  // "1." to interrupt, because the block it interrupts is code), or interrupts
+  // a top-level paragraph (CommonMark 5.2: a bullet "-", "*", "+" or ordered
+  // "1."/"1)" marker with non-empty content may interrupt a paragraph; blocks
+  // containing a line that opens with 0-3 spaces and "[" stay refused as a
+  // conservative scope limit around link-reference-shaped lines). The item's
+  // content column is the end of those spaces. Body lines
+  // are blank or indented to at least that column; the closer is a run of
+  // the same character, at least as long, indented at most three columns
+  // past it, with only spaces and tabs after.
+  //
+  // Refusal (no list-item fences anywhere): NEL or any tab character; any line
+  // where U+2028/U+2029 changes blank, list-marker, or indented-code checks
+  // under JS ".trim()"/"\s" versus CommonMark; and, outside accepted list-item
+  // fence bodies, top-level fences, standalone complete single-line HTML
+  // comments, and standalone well-formed ignore-marker pairs, any "<" (HTML,
+  // including inline, multiline, malformed, 4+-space indented, or
+  // non-blank-bounded comments and tags that the ignore scan skips across
+  // lines), a line of only "-",
+  // "=", "*", "_", spaces and tabs (a Setext underline, thematic break,
+  // frontmatter delimiter or empty item), any line that looks like a fence
+  // line, at any indent, other than a top-level fence line at column 0: a
+  // fence run, or one or more list markers and spaces before a fence run
+  // (an opener the scan declines for any reason may still open a fence in
+  // CommonMark, and its body may hold what looks like another opener; an
+  // indented run may sit inside an item or in indented code), a top-level
+  // backtick fence line whose info string holds a backtick (the passes read
+  // that line differently), and a top-level fence closer followed by non-ASCII
+  // whitespace when a later ignore-marker line appears in the document
+  // (findIgnoreMarkers closes on trim() === '' while other passes require
+  // ASCII spaces or tabs, so they can only disagree when an ignore marker
+  // follows that line). Inside an accepted list-item fence body
+  // these lines are code, as CommonMark reads them, so they do not refuse. A
+  // standalone single-line HTML comment ("^ {0,3}<!--[^<>]*--> *$", not an
+  // ignore marker) or a standalone paired ignore-start/ignore-end block (no
+  // "<", underline-only, or fence-like lines in its body) is accepted only
+  // when bounded on both sides by start/end of text or an ordinary blank line.
+  // A list-item opener whose closer
+  // does not come before the item ends refuses too, and so does a closer
+  // followed by a line that is neither blank nor a list item's line (later
+  // passes would read that line differently once the fence is blanked).
+  //
+  // analyzeText() runs the scan once, on the input as given, and also
+  // refuses any input that a preprocessing pass would change other than by
+  // same-length masking or plain mode's CRLF-to-LF line-ending conversion: a
+  // line that starts with ">" after any whitespace (blockquote masking), or
+  // anything normalizeText() rewrites, such as a zero-width character.
+  // (Frontmatter opens with a "---" line, which the scan already refuses.)
+  // Every pass then uses those same ranges (in input coordinates before
+  // stripBlockquotes and throughout rendered-markdown, and in post-blockquote
+  // coordinates after stripBlockquotes in plain mode, where blanked CRLF lines
+  // inside an accepted ignore region keep their length because
+  // maskIgnoreRegions turns their "\r" into a space first), so the passes
+  // cannot disagree about where a list-item fence is.
+  const SIMPLE_LIST_FENCE_RE = /^( {0,3})([-*+]|\d{1,9}[.)])( {1,4})(`{3,}|~{3,})([\s\S]*)$/;
+  const SIMPLE_ITEM_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(?: |$)/;
+  // An item-shaped line indented four or more columns: checked against the
+  // open parent item's content column below (a deeply nested item).
+  const DEEP_ITEM_RE = /^( {4,})([-*+]|\d{1,9}[.)])(?: |$)/;
+  const TOP_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/;
+  // A line that looks like a fence line: list markers and spaces, if any,
+  // before a fence run, at any indent.
+  const FENCE_LIKE_LINE_RE = /^ *(?:(?:[-*+]|\d{1,9}[.)]) +)*(?:`{3,}|~{3,})/;
+  const COLUMN_ZERO_FENCE_RE = /^(?:`{3,}|~{3,})/;
+  const LIST_FENCE_REFUSE_TEXT_RE = /[\t\u0085]/;
+  const LIST_FENCE_REFUSE_LINE_RE = /<|^ {0,3}[-=*_](?:[ \t]*[-=*_])*[ \t]*$/;
+  // U+2028/U+2029 are ordinary characters in CommonMark, but JS ".trim()" and
+  // "\s"/"\S" treat them as whitespace. Refuse lines where that changes blank,
+  // list-marker, or indented-code detection across passes.
+  const AMBIGUOUS_UNICODE_SEP_LINE_RE = /^ *[\u2028\u2029][ \u2028\u2029]*$|^ {0,3}(?:[-*+]|\d{1,9}[.)])[\u2028\u2029]|^ {4,}[\u2028\u2029]/;
+  // CommonMark 2.1 ("Characters and lines") line endings: CRLF, LF, or bare CR
+  // (never U+2028/U+2029).
+  function splitCommonMarkLines(text) {
+    const lines = [];
+    const n = text.length;
+    let start = 0;
+    for (let i = 0; i < n; i += 1) {
+      const ch = text[i];
+      if (ch === '\n' || ch === '\r') {
+        const crlf = ch === '\r' && i + 1 < n && text[i + 1] === '\n';
+        lines.push({ start, end: i, next: crlf ? i + 2 : i + 1, crlf });
+        if (crlf) i += 1;
+        start = i + 1;
+      }
+    }
+    lines.push({ start, end: n, next: n, crlf: false });
+    return lines;
+  }
+  // An indented code line, per CommonMark 4.4: four or more columns of spaces,
+  // then text. Tabs are refused for the whole input, so spaces alone decide it.
+  const INDENTED_CODE_LINE_RE = /^ {4,}\S/;
+  // An ATX heading line, per CommonMark 4.2: 0-3 spaces, 1-6 "#", then a space
+  // or end of line (tabs are refused for the whole input).
+  const ATX_HEADING_LINE_RE = /^ {0,3}#{1,6}(?: |$)/;
+  // List markers permitted to interrupt a paragraph per CommonMark 5.2: any
+  // bullet or an ordered list starting at 1 (including leading zeros).
+  const CAN_INTERRUPT_PARAGRAPH_RE = /^(?:[-*+]|0*1[.)])$/;
+  // Shared with maskIgnoreRegions() and findIgnoreMarkers() so the list-fence
+  // scanner and ignore pass agree on every ignore-marker line by construction.
+  const IGNORE_MARKER_PRECHECK_RE = /avoid-ai-writing:ignore-/i;
+  const IGNORE_MARKER_LINE_RE = /^ {0,3}<!--[ \t]*avoid-ai-writing:ignore-(start|end)[ \t]*-->[ \t]*$/i;
+  // A complete single-line HTML comment at 0-3 spaces indent with no nested "<"
+  // or ">" (excluding abbreviated "<!-->"/"<!--->", "--!>", multi-comment
+  // lines, and tags inside the comment).
+  const STANDALONE_HTML_COMMENT_RE = /^ {0,3}<!--[^<>]*--> *$/;
+  const listFamily = (marker) => (/\d/.test(marker) ? marker[marker.length - 1] : marker);
+  let simpleListCache = { text: null, result: null };
+
+  // The list-item fences of `text` as
+  // { raw, lf, lfLength, htmlComments, ignoredRegions }, where `raw` and `lf`
+  // hold [{ start, end, closerStart }] in input and plain-mode
+  // post-stripBlockquotes coordinates (end is the end of the closer line,
+  // before its line break), empty arrays when there are none, or null when the
+  // text is refused.
+  function simpleListFences(text) {
+    if (simpleListCache.text === text) return simpleListCache.result;
+    const result = scanSimpleListFences(text);
+    simpleListCache = { text, result };
+    return result;
+  }
+
+  function scanSimpleListFences(text) {
+    if (LIST_FENCE_REFUSE_TEXT_RE.test(text)) return null;
+    const entries = splitCommonMarkLines(text);
+    const starts = [];
+    const lfStarts = [];
+    let lfAt = 0;
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      starts.push(e.start);
+      lfStarts.push(lfAt);
+      lfAt += (e.end - e.start) + (e.next - e.end) - (e.crlf ? 1 : 0);
+    }
+    const line = (i) => text.slice(entries[i].start, entries[i].end);
+    let lastIgnoreMarkerLine = -1;
+    if (IGNORE_MARKER_PRECHECK_RE.test(text)) {
+      for (let j = entries.length - 1; j >= 0; j -= 1) {
+        if (IGNORE_MARKER_LINE_RE.test(line(j))) {
+          lastIgnoreMarkerLine = j;
+          break;
+        }
+      }
+    }
+    const out = [];
+    const lfOut = [];
+    let top = null;
+    let prevBlank = true;
+    let ignoredCrCount = 0;
+    let htmlComments = 0;
+    let ignoredRegions = 0;
+    // The simple list the previous line belongs to, while it is a run of
+    // item lines that began at the start of the text or after a blank line.
+    let run = null;
+    // The previous line is an indented code line that starts or continues a
+    // run beginning at the start of the text or after a blank line: the
+    // "    echo hi" in "    echo hi\n2. ~~~". CommonMark ends indented code at
+    // the first line indented under four columns, and the list that starts
+    // there needs no "1." to interrupt, because the block it interrupts is
+    // code. A four-space line that continues a paragraph is not code (it is
+    // lazy continuation text, where only "1." may start a list), so the run
+    // must begin at a blank line or the start of the text to count.
+    let prevIndentedCode = false;
+    // The indent of the line that began the current indented run, so the
+    // opener below can tell real code from a four-space line that is only a
+    // list item's own paragraph: inside "- item" the content column is two, so
+    // "    text" is two columns past it and never reaches code indentation. A
+    // deeper continuation line stays part of the same paragraph, so it must not
+    // move this reading.
+    let prevIndentedColumn = 0;
+    // The content column of the list item most recently opened, 0 when no item
+    // is open. An opener at or past this column sits inside that item, where an
+    // ordered list needs "1." to interrupt a paragraph.
+    let openItemContent = 0;
+    // The previous line is an ATX heading, which always ends on its own line
+    // in CommonMark, so a bullet or ordered item on the next line starts a
+    // list without needing a blank line or "1.".
+    let prevAtxHeading = false;
+    // The previous line is an unindented or paragraph-continuing prose line
+    // (not blank, list item, tracked indented code, ATX heading, comment, or
+    // fence, with no open list item). This is also true for a 4-space line
+    // directly after an ATX heading or closed top-level fence (which CommonMark
+    // reads as indented code, where a bullet or "1."/"1)" opener is likewise
+    // valid), so future changes must not assume this flag means strictly
+    // paragraph-only. Any block with a "^ {0,3}[" line sets paraHasBracketStart
+    // and stays refused as a conservative scope limit.
+    let prevParagraph = false;
+    let paraHasBracketStart = false;
+    for (let i = 0; i < entries.length; i += 1) {
+      const l = line(i);
+      // A line at column 0 leaves every open item behind: whatever follows is
+      // no longer inside that container's content column.
+      if (l.length > 0 && l[0] !== ' ') openItemContent = 0;
+      if (top) {
+        const c = TOP_FENCE_RE.exec(l);
+        if (c && c[1][0] === top.char && c[1].length >= top.len) {
+          if (/^[ \t]*$/.test(c[2])) top = null;
+          else if (i < lastIgnoreMarkerLine && c[2].trim() === '') return null;
+        }
+        prevBlank = false;
+        run = null;
+        prevIndentedCode = false;
+        prevAtxHeading = false;
+        prevParagraph = false;
+        paraHasBracketStart = false;
+        continue;
+      }
+      const op = SIMPLE_LIST_FENCE_RE.exec(l);
+      if (op && !(op[4][0] === '`' && op[5].includes('`'))) {
+        const [, indent, marker, spaces, fenceRun] = op;
+        const family = listFamily(marker);
+        // The opener sits inside an open item and the line before it was that
+        // item's own paragraph rather than code: the marker can only continue
+        // the paragraph, because an ordered list needs "1." to interrupt one.
+        // A marker that dedents out of the item starts a new list and is
+        // unaffected.
+        const itemProsePredecessor = prevIndentedCode && openItemContent > 0
+          && indent.length >= openItemContent && prevIndentedColumn < openItemContent + 4;
+        const interruptsParagraph = prevParagraph && !paraHasBracketStart
+          && CAN_INTERRUPT_PARAGRAPH_RE.test(marker);
+        if (!itemProsePredecessor
+          && (prevBlank || prevIndentedCode || prevAtxHeading || interruptsParagraph
+            || (run && run.indent === indent.length && run.family === family))) {
+          const content = indent.length + marker.length + spaces.length;
+          let close = -1;
+          for (let j = i + 1; j < entries.length; j += 1) {
+            const b = line(j);
+            if (/^ *$/.test(b)) continue;
+            const width = /^ */.exec(b)[0].length;
+            if (width < content) return null;
+            const c = /^ *(`{3,}|~{3,})[ \t]*$/.exec(b);
+            if (c && width <= content + 3 && c[1][0] === fenceRun[0] && c[1].length >= fenceRun.length) { close = j; break; }
+          }
+          if (close === -1) return null;
+          if (close + 1 < entries.length && !/^ *$/.test(line(close + 1)) && !SIMPLE_ITEM_RE.test(line(close + 1))) return null;
+          const closeLen = line(close).length;
+          out.push({ start: starts[i], end: starts[close] + closeLen, closerStart: starts[close] });
+          lfOut.push({
+            start: lfStarts[i] + ignoredCrCount,
+            end: lfStarts[close] + ignoredCrCount + closeLen,
+            closerStart: lfStarts[close] + ignoredCrCount,
+          });
+          run = { indent: indent.length, family };
+          openItemContent = content;
+          prevBlank = false;
+          prevIndentedCode = false;
+          prevAtxHeading = false;
+          prevParagraph = false;
+          paraHasBracketStart = false;
+          i = close;
+          continue;
+        }
+      }
+      const ignore = IGNORE_MARKER_LINE_RE.exec(l);
+      if (ignore) {
+        if (ignore[1].toLowerCase() !== 'start' || !prevBlank) return null;
+        let close = -1;
+        let regionCr = entries[i].crlf ? 1 : 0;
+        for (let j = i + 1; j < entries.length; j += 1) {
+          const b = line(j);
+          const endMarker = IGNORE_MARKER_LINE_RE.exec(b);
+          if (endMarker) {
+            if (endMarker[1].toLowerCase() !== 'end') return null;
+            close = j;
+            break;
+          }
+          if (LIST_FENCE_REFUSE_LINE_RE.test(b) || AMBIGUOUS_UNICODE_SEP_LINE_RE.test(b) || FENCE_LIKE_LINE_RE.test(b)) return null;
+          if (entries[j].crlf) regionCr += 1;
+        }
+        if (close === -1) return null;
+        if (close + 1 < entries.length && !/^ *$/.test(line(close + 1))) return null;
+        ignoredCrCount += regionCr;
+        ignoredRegions += 1;
+        run = null;
+        prevBlank = false;
+        prevIndentedCode = false;
+        prevAtxHeading = false;
+        prevParagraph = false;
+        paraHasBracketStart = false;
+        i = close;
+        continue;
+      }
+      if (STANDALONE_HTML_COMMENT_RE.test(l)) {
+        if (!prevBlank || (i + 1 < entries.length && !/^ *$/.test(line(i + 1)))) return null;
+        htmlComments += 1;
+        run = null;
+        prevBlank = false;
+        prevIndentedCode = false;
+        prevAtxHeading = false;
+        prevParagraph = false;
+        paraHasBracketStart = false;
+        continue;
+      }
+      if (LIST_FENCE_REFUSE_LINE_RE.test(l) || AMBIGUOUS_UNICODE_SEP_LINE_RE.test(l)) return null;
+      if (FENCE_LIKE_LINE_RE.test(l) && !COLUMN_ZERO_FENCE_RE.test(l)) return null;
+      const f = TOP_FENCE_RE.exec(l);
+      if (f) {
+        if (f[1][0] === '`' && f[2].includes('`')) return null;
+        top = { char: f[1][0], len: f[1].length };
+        prevBlank = false;
+        run = null;
+        prevIndentedCode = false;
+        prevAtxHeading = false;
+        prevParagraph = false;
+        paraHasBracketStart = false;
+        continue;
+      }
+      const blank = /^ *$/.test(l);
+      const item = blank ? null : SIMPLE_ITEM_RE.exec(l);
+      let itemStartsBlock = false;
+      if (item) {
+        const family = listFamily(item[2]);
+        const itemInterruptsPara = prevParagraph && !paraHasBracketStart
+          && CAN_INTERRUPT_PARAGRAPH_RE.test(item[2]) && /[^ ]/.test(l.slice(item[0].length));
+        if (prevParagraph && !itemInterruptsPara) {
+          // CommonMark 5.2: a non-1 ordered marker or empty item cannot
+          // interrupt a paragraph, so the line continues the paragraph rather
+          // than opening a list item. When paraHasBracketStart is set, keep
+          // the bracket-led paragraph state intact across item-shaped lines so
+          // a subsequent line cannot clear the scope guard without a blank line.
+          run = null;
+        } else {
+          itemStartsBlock = true;
+          run = prevBlank || prevAtxHeading || itemInterruptsPara
+            || (run && run.indent === item[1].length && run.family === family)
+            ? { indent: item[1].length, family } : null;
+          openItemContent = item[0].length;
+        }
+      } else {
+        const nested = blank ? null : DEEP_ITEM_RE.exec(l);
+        if (nested && openItemContent > 0
+          && nested[1].length >= openItemContent && nested[1].length < openItemContent + 4) {
+          itemStartsBlock = true;
+        } else {
+          run = null;
+        }
+      }
+      // An indented code line: four or more columns of spaces, then text, in a
+      // run that starts at the start of the text or after a blank line. A run
+      // directly after a closed top-level fence stays refused as a scope limit
+      // rather than a CommonMark reading.
+      const continuingCodeRun = prevIndentedCode;
+      prevIndentedCode = !blank && INDENTED_CODE_LINE_RE.test(l) && (prevBlank || prevIndentedCode);
+      if (prevIndentedCode && !continuingCodeRun) {
+        prevIndentedColumn = /^ */.exec(l)[0].length;
+      }
+      const atxHeading = !blank && ATX_HEADING_LINE_RE.test(l);
+      if (atxHeading && /^ */.exec(l)[0].length < openItemContent) {
+        openItemContent = 0;
+      }
+      prevAtxHeading = atxHeading;
+      const isParaLine = !blank && !itemStartsBlock && !prevIndentedCode && !atxHeading && openItemContent === 0;
+      if (isParaLine) {
+        if (!prevParagraph) paraHasBracketStart = /^ {0,3}\[/.test(l);
+        else if (/^ {0,3}\[/.test(l)) paraHasBracketStart = true;
+      } else {
+        paraHasBracketStart = false;
+      }
+      prevParagraph = isParaLine;
+      prevBlank = blank;
+    }
+    return {
+      raw: out,
+      lf: lfOut,
+      lfLength: lfAt + ignoredCrCount,
+      htmlComments,
+      ignoredRegions,
+    };
+  }
+
+  // Set by analyzeText() from the caller's input: the list-item fences every
+  // pass uses, and the length they are valid for. Passes before
+  // stripBlockquotes (and every pass in rendered-markdown) keep input.length;
+  // in plain mode stripBlockquotes turns remaining CRLF breaks into LF without
+  // stripping lines on an accepted input, so analyzeText() switches to the
+  // precomputed post-blockquote ranges there. A pass on text of another length
+  // reads no list-item fences.
+  let inputListFences = [];
+  let inputListLength = -1;
+  let inputLfListFences = [];
+  let inputLfListLength = -1;
+  let inputExpectedComments = 0;
+  let inputExpectedIgnored = 0;
+  const listFencesIn = (text) => (text.length === inputListLength ? inputListFences : []);
+  function decideListFences(input) {
+    const lists = simpleListFences(input);
+    const refused = lists === null
+      || /(?:^|[\r\n])[^\S\r\n]*>/.test(input)
+      || normalizeText(input).text !== input;
+    inputListFences = refused ? [] : lists.raw;
+    inputListLength = refused ? -1 : input.length;
+    inputLfListFences = refused ? [] : lists.lf;
+    inputLfListLength = refused ? -1 : lists.lfLength;
+    inputExpectedComments = refused ? 0 : lists.htmlComments;
+    inputExpectedIgnored = refused ? 0 : lists.ignoredRegions;
+  }
+  function syncListFences(text, sourceMode, {
+    ignoredRegions,
+    maskedFrontmatter,
+    maskedHtmlComments,
+    quotedLines,
+  }) {
+    const expectedComments = sourceMode === 'rendered-markdown' ? inputExpectedComments : 0;
+    const expected = maskedFrontmatter === 0
+      && quotedLines === 0
+      && ignoredRegions === inputExpectedIgnored
+      && maskedHtmlComments === expectedComments;
+    if (!expected) {
+      inputListFences = [];
+      inputListLength = -1;
+      return;
+    }
+    if (sourceMode !== 'rendered-markdown') {
+      if (text.length === inputLfListLength) {
+        inputListFences = inputLfListFences;
+        inputListLength = inputLfListLength;
+      } else {
+        inputListFences = [];
+        inputListLength = -1;
+      }
+    }
+  }
+
+  // Main's fence ranges plus the list-item fences: main's pass reads the
+  // text with the list-item fences blanked, so their lines open nothing.
+  function fenceRanges(text) {
+    const lists = listFencesIn(text);
+    if (lists.length === 0) return topLevelFenceRanges(text);
+    const chars = text.split('');
+    for (const r of lists) blankRange(chars, r.start, r.end);
+    return topLevelFenceRanges(chars.join(''))
+      .concat(lists.map((r) => [r.start, r.end]))
+      .sort((a, b) => a[0] - b[0]);
+  }
 
   /** Byte ranges covered by fenced code blocks, computed once per scan.
    *
@@ -1103,21 +2005,25 @@ const AIDetector = (() => {
    * Computed once per scan rather than rescanned per hit: the previous version
    * sliced the whole document for every candidate, which is quadratic on a
    * heading-dense file. */
-  function fenceRanges(text) {
-    const re = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/gm;
+  function topLevelFenceRanges(text) {
+    const re = /^[ \t]{0,3}(`{3,}|~{3,})([\s\S]*)$/;
     const ranges = [];
     let open = null;
-    let m;
-    while ((m = re.exec(text)) !== null) {
+    for (const entry of splitCommonMarkLines(text)) {
+      const m = re.exec(text.slice(entry.start, entry.end));
+      if (!m) continue;
       const marker = m[1];
       if (!open) {
-        open = { char: marker[0], len: marker.length, start: m.index };
+        // A backtick fence's info string cannot contain a backtick
+        // (CommonMark 4.5), so "```npm install``` is ..." is inline code.
+        if (marker[0] === '`' && m[2].includes('`')) continue;
+        open = { char: marker[0], len: marker.length, start: entry.start };
       } else if (
         marker[0] === open.char &&
         marker.length >= open.len &&
-        /^[ \t]*\r?$/.test(m[2])
+        /^[ \t]*$/.test(m[2])
       ) {
-        ranges.push([open.start, m.index + m[0].length]);
+        ranges.push([open.start, entry.end]);
         open = null;
       }
     }
@@ -1139,7 +2045,7 @@ const AIDetector = (() => {
   function inlineCodeRanges(text) {
     const runs = [];
     for (let i = 0; i < text.length;) {
-      if (text[i] === '\n') {
+      if (text[i] === '\n' || text[i] === '\r') {
         runs.push(null);
         i += 1;
         continue;
@@ -1150,7 +2056,12 @@ const AIDetector = (() => {
       }
       const start = i;
       while (i < text.length && text[i] === '`') i += 1;
-      runs.push({ start, end: i, length: i - start });
+      // CommonMark 2.4/6.1: a backslash escapes the run's first backtick, so it
+      // cannot open a span (the rest of the run still can). Inside a span a
+      // backslash is literal, so an escaped run still closes one.
+      let slashes = 0;
+      for (let j = start - 1; j >= 0 && text[j] === '\\'; j -= 1) slashes += 1;
+      runs.push({ start, end: i, length: i - start, escaped: slashes % 2 === 1 });
     }
 
     const ranges = [];
@@ -1160,17 +2071,26 @@ const AIDetector = (() => {
       if (lineEnd === -1) lineEnd = runs.length;
       const nextByLength = new Map();
       const nextSame = new Array(lineEnd - lineStart);
+      // An escaped opener looks for a run one backtick shorter; index it in the
+      // same backward pass so the scan stays linear.
+      const nextShorter = new Array(lineEnd - lineStart);
       for (let i = lineEnd - 1; i >= lineStart; i -= 1) {
         nextSame[i - lineStart] = nextByLength.get(runs[i].length);
+        if (runs[i].escaped) nextShorter[i - lineStart] = nextByLength.get(runs[i].length - 1);
         nextByLength.set(runs[i].length, i);
       }
       for (let i = lineStart; i < lineEnd;) {
-        const close = nextSame[i - lineStart];
+        let open = runs[i].start;
+        let close = nextSame[i - lineStart];
+        if (runs[i].escaped) {
+          open += 1;
+          close = nextShorter[i - lineStart];
+        }
         if (close === undefined) {
           i += 1;
           continue;
         }
-        ranges.push([runs[i].start, runs[close].end]);
+        ranges.push([open, runs[close].end]);
         i = close + 1;
       }
       lineStart = lineEnd + 1;
@@ -1237,8 +2157,7 @@ const AIDetector = (() => {
   // character participates in a bounded number of forward scans.
   function maskHtmlCommentsOutsideCode(chars) {
     const source = chars.join('');
-    const lines = source.split('\n');
-    let offset = 0;
+    const entries = splitCommonMarkLines(source);
     let openFence = null;
     let inIndentedBlock = false;
     let previousBlank = true;
@@ -1272,19 +2191,30 @@ const AIDetector = (() => {
       return runs;
     };
 
-    for (const originalLine of lines) {
-      const lineEnd = offset + originalLine.length;
-      let visibleLine = chars.slice(offset, lineEnd).join('');
-      const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/.exec(visibleLine);
-      let fencedLine = false;
+    // List-item fences (#481): their lines are code, read as fenced lines.
+    const lists = listFencesIn(source);
+    let listIndex = 0;
 
-      if (openFence) {
+    for (const entry of entries) {
+      const offset = entry.start;
+      const lineEnd = entry.end;
+      let visibleLine = chars.slice(offset, lineEnd).join('');
+      const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(visibleLine);
+      let fencedLine = false;
+      while (listIndex < lists.length && lists[listIndex].end < offset) listIndex += 1;
+      const list = lists[listIndex];
+
+      if (list && offset >= list.start && offset <= list.end) {
+        fencedLine = true;
+        // The opener is a list item's line, as main reads it.
+        if (offset === list.start) listContext = true;
+      } else if (openFence) {
         fencedLine = true;
         if (
           fenceMatch
           && fenceMatch[1][0] === openFence.char
           && fenceMatch[1].length >= openFence.length
-          && /^[ \t]*\r?$/.test(fenceMatch[2])
+          && /^[ \t]*$/.test(fenceMatch[2])
         ) openFence = null;
       } else if (fenceMatch) {
         fencedLine = true;
@@ -1337,13 +2267,16 @@ const AIDetector = (() => {
       if (fencedLine) {
         blankRange(layoutChars, 0, layoutChars.length);
       } else {
-        const inlineRe = /(`+)(?:(?!\1)[^\n])+\1/g;
+        const inlineRe = /(`+)(?:(?!\1)[\s\S])+\1/g;
         let inlineMatch;
         while ((inlineMatch = inlineRe.exec(visibleLine)) !== null) {
           blankRange(layoutChars, inlineMatch.index, inlineMatch.index + inlineMatch[0].length);
         }
       }
       const layoutLine = layoutChars.join('');
+      // Note: JS `.trim()` treats U+2028/U+2029 as whitespace unlike CommonMark,
+      // so blank-line detection here is not aligned with scanSimpleListFences
+      // (which refuses those lines via AMBIGUOUS_UNICODE_SEP_LINE_RE).
       const blank = layoutLine.trim() === '';
 
       if (indentedCode) inIndentedBlock = true;
@@ -1354,7 +2287,6 @@ const AIDetector = (() => {
         else if (/^\S/.test(layoutLine)) listContext = false;
       }
       previousBlank = blank;
-      offset = lineEnd + 1;
     }
 
     return maskedHtmlComments;
@@ -1400,8 +2332,16 @@ const AIDetector = (() => {
   // unclosed runs to the end of the text: when in doubt, the marker does
   // nothing and the prose stays scored. Every character is visited a bounded
   // number of times.
-  const IGNORE_MARKER_LINE_RE = /^ {0,3}<!--[ \t]*avoid-ai-writing:ignore-(start|end)[ \t]*-->[ \t]*$/i;
-  const MARKER_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+  // IGNORE_MARKER_LINE_RE is declared alongside the list-fence scanner above.
+  const MARKER_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/;
+  // Lines that end the inline text before them, at any indent: a blank line,
+  // HTML, a heading or its underline, a thematic break, a deeper or shallower
+  // block quote, a list item, a table row and a fence. Some of these only continue a paragraph in
+  // CommonMark; they still end it here, which keeps the narrower reading.
+  const INLINE_TEXT_BREAK_RE = /^\s*(?:$|[<>|]|#{1,6}(?:\s|$)|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|[-=*_](?:[ \t]*[-=*_])*[ \t]*$|`{3,}[^`]*$|~{3,})/;
+  const QUOTE_PREFIX_RE = /^(?:[ \t]*>)*/;
+  // Lines whose inline text never wraps: a heading and a table row.
+  const ONE_LINE_TEXT_RE = /^\s*(?:(?:[-*+>]|\d{1,9}[.)])\s*)*(?:#{1,6}(?:\s|$)|\|)/;
   const HTML_CODE_OPEN_RE = /<(pre|code|script|style)\b[^>]*>/iy;
   const HTML_CODE_CLOSE_RE = {
     pre: /<\/pre/gi,
@@ -1421,12 +2361,31 @@ const AIDetector = (() => {
     const nextLineAt = (end) => (text[end] === '\r' && text[end + 1] === '\n' ? end + 2 : end + 1);
     const isLineStart = (i) => i === 0 || text[i - 1] === '\n' || (text[i - 1] === '\r' && text[i] !== '\n');
 
+    // Where the inline text of the line ending at `lineStop` ends: a code span may wrap onto the next
+    // lines of its paragraph (CommonMark 6.1) but never into another block
+    // (#619). A line that starts a block, or might, ends the text here, so an
+    // unclear shape pairs only within its own line. An ignore marker on its
+    // own line is such a line: an HTML block interrupts a paragraph, so the
+    // marker acts even between two backticks.
+    const quoteDepth = (prefix) => prefix.split('>').length - 1;
+    const inlineEnd = (lineStop, wraps, depth) => {
+      let end = lineStop;
+      while (wraps && end < n) {
+        const next = nextLineAt(end);
+        const stop = lineEndAt(next);
+        const line = text.slice(next, stop);
+        const quote = QUOTE_PREFIX_RE.exec(line)[0];
+        if (quoteDepth(quote) !== depth || INLINE_TEXT_BREAK_RE.test(line.slice(quote.length))) break;
+        end = stop;
+      }
+      return end;
+    };
     // Backtick runs in [from, to), keyed by start, each with the end of the
-    // next run of the same length on the line (-1 when unmatched). Built at
-    // most once per line segment and never rebuilt after a comment or HTML
-    // element closes mid-line: rebuilding made a long line that alternates
-    // code spans and <code> elements quadratic. Runs inside a construct the
-    // scan jumps over are simply never visited.
+    // next run of the same length in that text (-1 when unmatched). Built at
+    // most once per stretch of inline text and never rebuilt after a comment
+    // or HTML element closes inside it: rebuilding made a long line that
+    // alternates code spans and <code> elements quadratic. Runs inside a
+    // construct the scan jumps over are simply never visited.
     const backtickRuns = (from, to) => {
       const list = [];
       for (let i = from; i < to;) {
@@ -1450,17 +2409,34 @@ const AIDetector = (() => {
 
     let lineEnd = -1;
     let runs = null;
+    let runsEnd = -1;
+    // Whether a code span on the current line may wrap onto the next one.
+    let wraps = false;
+    let depth = 0;
+    let inHtmlBlock = false;
     let prevBlank = true;
     let inIndented = false;
     let listContext = false;
+    const lists = listFencesIn(text);
+    let listIndex = 0;
 
     while (pos < n) {
       if (pos > lineEnd) {
         // Entering a new line, or resuming mid-line after a construct that
         // spanned lines. Only a true line start gets the line-level checks.
         lineEnd = lineEndAt(pos);
-        runs = null;
         if (isLineStart(pos)) {
+          while (listIndex < lists.length && lists[listIndex].end < pos) listIndex += 1;
+          const list = lists[listIndex];
+          if (list && pos === list.start) {
+            // A list-item fence (#481): its lines are code, and the opener
+            // is a list item's line, as main reads it.
+            pos = lineEndAt(list.closerStart);
+            prevBlank = false;
+            inIndented = false;
+            listContext = true;
+            continue;
+          }
           const line = text.slice(pos, lineEnd);
           const blank = line.trim() === '';
           const fence = MARKER_FENCE_RE.exec(line);
@@ -1473,6 +2449,7 @@ const AIDetector = (() => {
                 closing
                 && closing[1][0] === fence[1][0]
                 && closing[1].length >= fence[1].length
+                && !/[\u2028\u2029]/.test(closing[2])
                 && closing[2].trim() === ''
               ) {
                 close = end;
@@ -1498,6 +2475,17 @@ const AIDetector = (() => {
             else if (/^\S/.test(line)) listContext = false;
           }
           prevBlank = blank;
+          // Backticks in an HTML block, a heading or a table row do not pair
+          // with those on the next line.
+          // A comment, <pre>, <script> or <style> ends at its own close, which
+          // the scan jumps to; other HTML runs to a blank line.
+          const quote = QUOTE_PREFIX_RE.exec(line)[0];
+          const content = line.slice(quote.length);
+          const html = /^[ \t]*</.test(content);
+          depth = quoteDepth(quote);
+          if (content.trim() === '') inHtmlBlock = false;
+          else if (html && !/^[ \t]*<(?:!--|(?:pre|script|style)\b)/i.test(content)) inHtmlBlock = true;
+          wraps = !html && !inHtmlBlock && !ONE_LINE_TEXT_RE.test(content);
           const marker = IGNORE_MARKER_LINE_RE.exec(line);
           if (marker) {
             markers.push({ kind: marker[1].toLowerCase(), start: pos, end: lineEnd });
@@ -1524,7 +2512,10 @@ const AIDetector = (() => {
           continue;
         }
       } else if (ch === '`') {
-        if (!runs) runs = backtickRuns(pos, lineEnd);
+        if (pos >= runsEnd) {
+          runsEnd = inlineEnd(lineEnd, wraps, depth);
+          runs = backtickRuns(pos, runsEnd);
+        }
         const run = runs.get(pos);
         if (run && run.closeEnd !== -1) {
           pos = run.closeEnd;
@@ -1539,7 +2530,7 @@ const AIDetector = (() => {
   }
 
   function maskIgnoreRegions(text) {
-    if (!/avoid-ai-writing:ignore-/i.test(text)) return { text, ignoredRegions: 0 };
+    if (!IGNORE_MARKER_PRECHECK_RE.test(text)) return { text, ignoredRegions: 0 };
     const chars = text.split('');
     let ignoredRegions = 0;
     let depth = 0;
@@ -1640,9 +2631,16 @@ const AIDetector = (() => {
     const kept = rawLines
       .map((_, index) => index)
       .filter((index) => !stripIndexes.has(index));
+    const blockquoteBreaks = new Set();
+    for (let i = 0; i < kept.length - 1; i += 1) {
+      if (kept[i + 1] - kept[i] > 1) {
+        blockquoteBreaks.add(i);
+      }
+    }
     const result = {
       text: kept.map((index) => rawLines[index]).join('\n'),
       quotedLines: stripIndexes.size + blankedLines,
+      blockquoteBreaks,
     };
     if (!Array.isArray(sourceMap)) return result;
 
@@ -1882,6 +2880,11 @@ const AIDetector = (() => {
   const HEX_COLOUR = /^(?=[0-9a-f]*\d)(?:[0-9a-f]{6}|[0-9a-f]{8})$/i;
   const CPP_DIRECTIVE = /^(?:include|define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)$/;
 
+  // The start of a link to a heading on the same page, up to its `#`:
+  // `[Usage](#usage)` or `<a href="#usage">`. A table of contents has one per
+  // section, which used to read as a tag block.
+  const ANCHOR_LINK_START = /(?:\]\(\s*<?|\bhref\s*=\s*["']?)$/i;
+
   function isSocialTag(tag) {
     return !/^\d+$/.test(tag) && !HEX_COLOUR.test(tag) && !CPP_DIRECTIVE.test(tag);
   }
@@ -1936,7 +2939,7 @@ const AIDetector = (() => {
   ];
 
   // ─── Social endorsement / CTA closers ──────────────────────────────
-  // The curatorial sign-off LLMs append to LinkedIn / X posts that share
+  // The curatorial sign-off appended to LinkedIn / X posts that share
   // or recommend something — usually a colon teeing up a link. Distinct
   // from the bare "worth reading" word-table entry (a single weak word)
   // and from infomercial hooks (mid-flow teasers): this is the
@@ -2002,8 +3005,9 @@ const AIDetector = (() => {
       suggestion: (match) => match.replace(/long-term/i, 'long term'),
     },
     {
-      pattern: /\b(?:functions?|functioned|functioning|operates?|operated|operating|runs?|ran|running|works?|worked|working)\s+out-of-the-box\b/gi,
-      suggestion: (match) => match.replace(/out-of-the-box/i, 'out of the box'),
+      // Hyphen: ASCII, U+2010, U+2011, or the en dash U+2013 (#140).
+      pattern: /\b(?:functions?|functioned|functioning|operates?|operated|operating|runs?|ran|running|works?|worked|working)\s+out[-‐‑–]of[-‐‑–]the[-‐‑–]box\b/gi,
+      suggestion: (match) => match.replace(/out[-‐‑–]of[-‐‑–]the[-‐‑–]box/i, 'out of the box'),
     },
   ];
 
@@ -2013,12 +3017,155 @@ const AIDetector = (() => {
     return text.toLowerCase().match(/[\w'-]+/g) || [];
   }
 
+  // Moving-average type-token ratio (MATTR; Covington & McFall 2010,
+  // doi:10.1080/09296171003643098): the share of distinct tokens in each
+  // run of `size` consecutive tokens, averaged over every such run. Plain
+  // TTR falls as a text grows, because common words keep recurring while
+  // new ones arrive more slowly, so a fixed threshold on it measures length.
+  // The windowed mean does not drift with length, and on a text of exactly
+  // `size` tokens it equals plain TTR.
+  function movingAverageTTR(tokens, size) {
+    const counts = new Map();
+    let distinct = 0;
+    const add = (token) => {
+      const n = (counts.get(token) || 0) + 1;
+      counts.set(token, n);
+      if (n === 1) distinct += 1;
+    };
+    const drop = (token) => {
+      const n = counts.get(token) - 1;
+      if (n === 0) {
+        counts.delete(token);
+        distinct -= 1;
+      } else {
+        counts.set(token, n);
+      }
+    };
+    for (let i = 0; i < size; i += 1) add(tokens[i]);
+    let sum = distinct;
+    for (let i = size; i < tokens.length; i += 1) {
+      drop(tokens[i - size]);
+      add(tokens[i]);
+      sum += distinct;
+    }
+    return sum / ((tokens.length - size + 1) * size);
+  }
+
   function countWords(text) {
     return (text.match(/\S+/g) || []).length;
   }
 
   function getParagraphs(text) {
     return text.split(/\n\s*\n/).filter(p => p.trim().length > 0);
+  }
+
+  // A Markdown definition entry: optional list marker, then a bold lead term
+  // closed by a colon ("**Term:**" or "**Term**:") or followed by an em
+  // dash, plus any wrapped continuation lines up to a blank line, list item,
+  // bold lead, heading, or blockquote. Group 1 is the term. Used only to
+  // keep glossary entries out of the sentence-length uniformity sample.
+  const DEFINITION_ENTRY_RE = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?\*\*([^*\n]+?):?\*\*(?:(?<=:\*\*)|[ \t]*[:—])[^\n]*(?:\n(?![ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|\*\*|#|>))[^\n]*)*/gm;
+  // A glossary is at least this many entries with distinct terms. A label
+  // repeated as a lead ("**Note:**" on every line) is not a glossary term,
+  // and its lines stay in the sample.
+  const GLOSSARY_MIN_ENTRIES = 3;
+
+  // Text with glossary entries replaced by sentence breaks, or null when the
+  // text has no glossary.
+  function withoutGlossaryEntries(text) {
+    if (!text.includes('**')) return null;
+    const entries = [...text.matchAll(DEFINITION_ENTRY_RE)];
+    const counts = new Map();
+    for (const m of entries) {
+      const term = m[1].trim().toLowerCase();
+      counts.set(term, (counts.get(term) || 0) + 1);
+    }
+    const unique = entries.filter((m) => counts.get(m[1].trim().toLowerCase()) === 1);
+    if (unique.length < GLOSSARY_MIN_ENTRIES) return null;
+    let out = '';
+    let last = 0;
+    for (const m of unique) {
+      out += text.slice(last, m.index) + '.';
+      last = m.index + m[0].length;
+    }
+    return out + text.slice(last);
+  }
+
+  // Glossary lead terms in the bold-overuse count (#351). The exemption
+  // accepts one shape and fails closed: when anything about a block is
+  // ambiguous, it exempts nothing there and the count is the plain one.
+  //
+  // Accepted: a block of three or more consecutive lines, each one entry
+  // with a distinct term. An entry is up to three spaces, an optional list
+  // marker and one space, a bold lead ("**Term:**", "**Term**:" or
+  // "**Term** —"), a space, and a gloss with a letter or digit. Every line
+  // of the block has a list marker or none does. A block is a maximal run of
+  // non-blank lines, so blank lines or the ends of the text bound it; blank
+  // means empty or spaces only, so a whitespace line holding a tab joins the
+  // block and refuses it.
+  //
+  // Refused for the whole input, judged before any masking: a fence marker
+  // or blockquote marker at the start of any line, after any whitespace the
+  // maskers accept (a no-break space included), anything that opens an HTML
+  // tag or comment ("<" before a letter, "/", "!" or "?"; ignore markers
+  // included), a bare CR, NEL (U+0085), U+2028, U+2029, vertical tab or form
+  // feed (CRLF is read as LF),
+  // and any preprocessing other than masking: every character of the masked
+  // text must equal the input's (or its CRLF-as-LF form's) at the same
+  // offset, or be a space a mask wrote there. Refused for a block: any
+  // difference between the masked text and the input inside it, a tab,
+  // backtick or backslash in a line, any "**" in a gloss, and a line that is
+  // not an entry. Every block check reads the input, not the masked text.
+  //
+  // Check 25 skips only a plain-count span that starts at an accepted lead.
+  // A stray "**" earlier in the text shifts every later span off its lead,
+  // so nothing is skipped and the count is the plain one; a shift that
+  // starts inside a block would need an odd "**" in one of its lines.
+  const GLOSSARY_LINE_RE = /^ {0,3}((?:[-*+]|\d{1,9}[.)]) )?\*\*([^\s*](?:[^*\n]*[^\s*])?)(?::\*\*|\*\*:|\*\* —) +(\S.*)$/;
+  const GLOSSARY_REFUSE_RE = /\r(?!\n)|[\u0085\u000b\u000c\u2028\u2029]|<[A-Za-z!?/]|^[^\S\r\n]*>|^[^\S\r\n]*(?:(?:[-*+>]|\d{1,9}[.)])[^\S\r\n]*)*(?:`{3,}|~{3,})/m;
+  const isPlainBlank = (line) => line === undefined || /^ *$/.test(line);
+
+  // Start offsets of the glossary lead spans the bold count may skip.
+  // `input` is the text as given; `text` is what check 25 counts in. Plain
+  // mode reads CRLF as LF, so the input is compared in that form when its
+  // own length does not match.
+  function glossaryLeadStarts(input, text) {
+    const starts = new Set();
+    if (!text.includes('**') || GLOSSARY_REFUSE_RE.test(input)) return starts;
+    const lf = input.replace(/\r\n/g, '\n');
+    // Masks overwrite characters with spaces and keep every offset. Any other
+    // change (a removed zero-width character, a kept CR) shows up as a
+    // mismatch that is not a space, and refuses the text.
+    const maskedFrom = (candidate) => {
+      if (candidate.length !== text.length) return false;
+      for (let k = 0; k < text.length; k++) {
+        if (text[k] !== candidate[k] && text[k] !== ' ') return false;
+      }
+      return true;
+    };
+    const source = maskedFrom(input) ? input : maskedFrom(lf) ? lf : null;
+    if (source === null) return starts;
+    const raw = source.split('\n');
+    const offsets = [];
+    for (let i = 0, at = 0; i < raw.length; i++) { offsets.push(at); at += raw[i].length + 1; }
+    const lines = raw.map((line) => line.replace(/\r$/, ''));
+    for (let i = 0; i < lines.length;) {
+      if (isPlainBlank(lines[i])) { i++; continue; }
+      let j = i;
+      while (j < lines.length && !isPlainBlank(lines[j])) j++;
+      const block = lines.slice(i, j).map((line, k) => ({ line, at: offsets[i + k], m: GLOSSARY_LINE_RE.exec(line) }));
+      const from = offsets[i];
+      const to = offsets[j - 1] + raw[j - 1].length;
+      const ok = block.length >= GLOSSARY_MIN_ENTRIES
+        && text.slice(from, to) === source.slice(from, to)
+        && block.every(({ line, m }) => m && !/[\t`\\]/.test(line)
+          && /[\p{L}\p{N}]/u.test(m[3]) && !m[3].includes('**'))
+        && new Set(block.map(({ m }) => !!m[1])).size === 1
+        && new Set(block.map(({ m }) => m[2])).size === block.length;
+      if (ok) for (const { line, at } of block) starts.add(at + line.indexOf('**'));
+      i = j;
+    }
+    return starts;
   }
 
   function getSentences(text) {
@@ -2072,46 +3219,79 @@ const AIDetector = (() => {
     };
   }
 
+  // The analysis contexts and source modes analyzeText() accepts. The CLIs
+  // import these lists instead of keeping their own copies.
+  const CONTEXT_MODES = Object.freeze(['general', 'technical', 'marketing', 'personal']);
+  const SOURCE_MODES = Object.freeze(['plain', 'rendered-markdown']);
+  // Destinations where a single newline renders literally. Only this exact
+  // value arms the hard-wrap-artifact scan (#122); anything else — including
+  // unset — leaves it off.
+  const DESTINATIONS = Object.freeze(['literal-newlines']);
+
   function analyzeText(text, options = {}) {
 
     if (typeof text !== 'string') {
       throw new TypeError('analyzeText(text): argument must be a string');
     }
+    // The input as given, before any masking; the glossary exemption in
+    // check 25 refuses on what this contains (#351).
+    const inputText = text;
+    // List-item fences (#481) are read only when the input as given has no
+    // construct that could change how they render.
+    decideListFences(inputText);
 
-    const VALID_CONTEXT_MODES = new Set(['general', 'technical', 'marketing', 'personal']);
-    const requestedMode = options.contextMode === undefined ? 'general' : options.contextMode;
-    const contextMode = VALID_CONTEXT_MODES.has(requestedMode) ? requestedMode : 'general';
-    const contextModeFallback = requestedMode !== contextMode ? requestedMode : null;
+    const VALID_CONTEXT_MODES = new Set(CONTEXT_MODES);
+    const requestedMode = options.contextMode === undefined ? 'general' : options.contextMode;
+    const contextMode = VALID_CONTEXT_MODES.has(requestedMode) ? requestedMode : 'general';
+    const contextModeFallback = requestedMode !== contextMode ? requestedMode : null;
 
-    // Source mode controls which parts of a Markdown file count as prose.
-    // Plain remains the compatibility default. Rendered Markdown masks only
-    // initial YAML frontmatter and HTML comments; source-hygiene checks for
-    // hidden TODO/placeholder comments remain available through plain mode.
-    const VALID_SOURCE_MODES = new Set(['plain', 'rendered-markdown']);
-    const requestedSourceMode = options.sourceMode === undefined ? 'plain' : options.sourceMode;
-    const sourceMode = VALID_SOURCE_MODES.has(requestedSourceMode) ? requestedSourceMode : 'plain';
-    const sourceModeFallback = requestedSourceMode !== sourceMode ? requestedSourceMode : undefined;
+    // Source mode controls which parts of a Markdown file count as prose.
+    // Plain remains the compatibility default. Rendered Markdown masks only
+    // initial YAML frontmatter and HTML comments; source-hygiene checks for
+    // hidden TODO/placeholder comments remain available through plain mode.
+    const VALID_SOURCE_MODES = new Set(SOURCE_MODES);
+    const requestedSourceMode = options.sourceMode === undefined ? 'plain' : options.sourceMode;
+    const sourceMode = VALID_SOURCE_MODES.has(requestedSourceMode) ? requestedSourceMode : 'plain';
+    const sourceModeFallback = requestedSourceMode !== sourceMode ? requestedSourceMode : undefined;
+
+    // Destination is where the text is going, not how it is formatted (#122),
+    // so it is a separate opt-in from SOURCE_MODES and is never inferred from
+    // the bytes: only the exact string 'literal-newlines' arms the hard-wrap
+    // scan below. Unset or unknown, nothing fires, so ordinary hard-wrapped
+    // Markdown and unknown-destination layout are never called defective.
+    // The destination arms the scan independently of sourceMode: a caller can
+    // hand over Markdown source (rendered-markdown) for a destination that
+    // still renders single newlines literally, and the layout defect is the
+    // same one. Line endings are not a gate either — LF and CRLF both count
+    // as one line break inside the scan, and the caller's source bytes are
+    // never rewritten (sourceMap keeps every reported offset aligned).
+    const requestedDestination = options.destination === undefined ? null : options.destination;
+    const destination = DESTINATIONS.includes(requestedDestination) ? requestedDestination : null;
+    const destinationFallback = requestedDestination !== destination ? requestedDestination : undefined;
+
     if (!text || text.trim().length === 0) {
       return {
-                ...buildV2Defaults('UNSCORED', 'low'),
-                    score: 0,
-                    label: 'Empty',
-                    issues: [],
-                    stats: {
-                        wordCount: 0,
-                        contextMode,
-                        contextModeFallback,
-                        sourceMode,
-                        sourceModeFallback,
-                        maskedFrontmatter: 0,
-                        maskedHtmlComments: 0,
-                        ignoredRegions: 0,
-                        quotedLines: 0,
-                        maskedQuotes: 0,
-                    },
-                  tooShort: true,
-                };
-              }
+        ...buildV2Defaults('UNSCORED', 'low'),
+        score: 0,
+        label: 'Empty',
+        issues: [],
+        stats: {
+          wordCount: 0,
+          contextMode,
+          contextModeFallback,
+          sourceMode,
+          sourceModeFallback,
+          destination,
+          destinationFallback,
+          maskedFrontmatter: 0,
+          maskedHtmlComments: 0,
+          ignoredRegions: 0,
+          quotedLines: 0,
+          maskedQuotes: 0,
+        },
+        tooShort: true,
+      };
+    }
 
     // Map each working-string code unit back to the caller's source. Every
     // length-changing preprocessing stage composes this map as it removes
@@ -2157,6 +3337,13 @@ const AIDetector = (() => {
     text = blockquotes.text;
     if (blockquotes.sourceMap) sourceMap = blockquotes.sourceMap;
     const { quotedLines } = blockquotes;
+    const blockquoteBreaks = blockquotes.blockquoteBreaks || new Set();
+    syncListFences(text, sourceMode, {
+      ignoredRegions,
+      maskedFrontmatter,
+      maskedHtmlComments,
+      quotedLines,
+    });
 
     // Pre-pass: the inline half of the blockquote escape hatch. Words inside
     // a double-quoted span belong to whoever is quoted (#238). Masking runs
@@ -2173,6 +3360,8 @@ const AIDetector = (() => {
     // Pre-pass: strip bypass-trick chars before pattern matching so
     // "delve" with a Cyrillic 'е' still hits Tier 1. Compose the map while
     // deleting characters so later offsets still address the source.
+    // Counted on the quote-masked text, before normalization strips them.
+    const zeroWidthInWord = zeroWidthInWordCount(text);
     const norm = normalizeText(text, sourceMap);
     text = norm.text;
     sourceMap = norm.sourceMap;
@@ -2199,7 +3388,7 @@ const AIDetector = (() => {
         score: 0,
         label: 'Unsupported script',
         issues: [],
-        stats: { wordCount, cjkChars, reason: 'unsegmented-script document: no inter-word spaces to count', contextMode, contextModeFallback, sourceMode, sourceModeFallback, maskedFrontmatter, maskedHtmlComments, ignoredRegions, quotedLines, maskedQuotes },
+        stats: { wordCount, cjkChars, reason: 'unsegmented-script document: no inter-word spaces to count', contextMode, contextModeFallback, sourceMode, sourceModeFallback, destination, destinationFallback, maskedFrontmatter, maskedHtmlComments, ignoredRegions, quotedLines, maskedQuotes },
         unsupportedScript: true,
       };
     }
@@ -2209,7 +3398,7 @@ const AIDetector = (() => {
         score: 0,
         label: 'Too short',
         issues: [],
-        stats: { wordCount, contextMode, contextModeFallback, sourceMode, sourceModeFallback, maskedFrontmatter, maskedHtmlComments, ignoredRegions, quotedLines, maskedQuotes },
+        stats: { wordCount, contextMode, contextModeFallback, sourceMode, sourceModeFallback, destination, destinationFallback, maskedFrontmatter, maskedHtmlComments, ignoredRegions, quotedLines, maskedQuotes },
         tooShort: true,
       };
     }
@@ -2219,7 +3408,7 @@ const AIDetector = (() => {
         score: 0,
         label: 'Text too long',
         issues: [],
-        stats: { wordCount, contextMode, contextModeFallback, sourceMode, sourceModeFallback, maskedFrontmatter, maskedHtmlComments, ignoredRegions, quotedLines, maskedQuotes },
+        stats: { wordCount, contextMode, contextModeFallback, sourceMode, sourceModeFallback, destination, destinationFallback, maskedFrontmatter, maskedHtmlComments, ignoredRegions, quotedLines, maskedQuotes },
         tooLong: true,
       };
     }
@@ -2232,6 +3421,9 @@ const AIDetector = (() => {
 
     // ── 1. Tier 1 words ──────────────────────────────────────────
     const tier1Found = new Set();
+    // Maps an issue to the match positions its highlights may use, for checks
+    // that pass over some matches of the same text (buildSentenceRegions).
+    const highlightAt = new Map();
     for (const token of tokens) {
       if (contextMode === 'technical' && TECHNICAL_EXEMPT.has(token)) continue;
       if (Object.hasOwn(TIER1, token) && !tier1Found.has(token)) {
@@ -2250,20 +3442,25 @@ const AIDetector = (() => {
     // issue — matches the downstream dedup behavior.
     for (const phrase of TIER1_PHRASES) {
       const regex = new RegExp(phrase.pattern.source, phrase.pattern.flags);
+      const positions = [];
       let match;
       while ((match = regex.exec(text)) !== null) {
         const lower = match[0].toLowerCase();
         if (contextMode === 'technical' && TECHNICAL_EXEMPT.has(lower)) continue;
+        if (phrase.skip && phrase.skip(text, match.index)) continue;
+        positions.push(match.index);
         if (tier1Found.has(lower)) continue;
         tier1Found.add(lower);
-        issues.push({
+        const issue = {
           // Clarity-band entries are wordiness edits, not frequency evidence.
           // Same fix, weaker claim — see the Tier 1A/1B split in SKILL.md.
           type: phrase.clarity ? 'tier1-clarity' : 'tier1',
           text: match[0],
           severity: phrase.clarity ? 'medium' : 'high',
           suggestion: phrase.replace,
-        });
+        };
+        if (phrase.sense) highlightAt.set(issue, positions);
+        issues.push(issue);
       }
     }
 
@@ -2332,6 +3529,7 @@ const AIDetector = (() => {
     issues.push(...matchPatterns(text, LETS_PATTERNS, 'lets-construction', 'medium'));
     issues.push(...matchPatterns(text, REASONING_ARTIFACTS, 'reasoning-artifact', 'critical'));
     issues.push(...matchPatterns(text, SIGNIFICANCE_INFLATION, 'significance-inflation', 'high'));
+    issues.push(...matchPatterns(text, ROLE_INFLATION, 'role-inflation', 'medium'));
     issues.push(...matchPatterns(text, VAGUE_ATTRIBUTIONS, 'vague-attribution', 'critical'));
     issues.push(...matchPatterns(text, HOLLOW_INTENSIFIERS, 'hollow-intensifier', 'medium'));
     issues.push(...matchPatterns(text, EMOTIONAL_FLATLINE, 'emotional-flatline', 'low'));
@@ -2352,12 +3550,21 @@ const AIDetector = (() => {
     const stagedDiscoveryIssues = matchPatterns(text, STAGED_DISCOVERY, 'performed-insight', 'medium');
     issues.push(...stagedDiscoveryIssues);
     issues.push(...matchPatterns(text, NEGATION_CHAIN, 'negation-chain', 'high'));
-    // Reveals flag alone; contrasts need a nearby frame. See NEGATIVE_PARALLELISM_*.
-    issues.push(...negativeParallelismIssues(
-      text,
-      matchPatterns(text, NEGATIVE_PARALLELISM_REVEAL, 'negative-parallelism', 'high'),
-      matchPatterns(text, NEGATIVE_PARALLELISM_CONTRAST, 'negative-parallelism', 'high'),
-    ));
+    // Reveals flag alone; contrasts and minimizers need a nearby frame. See
+    // NEGATIVE_PARALLELISM_*. highlightAt maps a reported issue to the match
+    // positions buildSentenceRegions should highlight instead of a text search.
+    // A minimizer that starts a full frame is that frame, not a second one. One
+    // nested later inside a frame stays a minimizer of its own, so a frame that
+    // fails its gate cannot take an independent minimizer down with it.
+    const npReveals = matchPatterns(text, NEGATIVE_PARALLELISM_REVEAL, 'negative-parallelism', 'high');
+    const npContrasts = matchPatterns(text, NEGATIVE_PARALLELISM_CONTRAST, 'negative-parallelism', 'high');
+    const npFrames = [...npReveals, ...npContrasts];
+    const npMinimizers = matchPatterns(text, NEGATIVE_PARALLELISM_MINIMIZER, 'negative-parallelism', 'high')
+      .filter((m) => !npFrames.some((f) => m.index === f.index));
+    issues.push(...negativeParallelismIssues(text, npReveals, npContrasts, npMinimizers, highlightAt));
+    issues.push(...matchPatterns(text, TRADEOFF_FREE_PROMISE, 'tradeoff-free-promise', 'medium'));
+    issues.push(...matchPatterns(text, TRAILING_SIGNIFICANCE_PARTICIPLE, 'trailing-significance-participle', 'medium'));
+    issues.push(...matchPatterns(text, LESS_MORE_REFRAME, 'less-more-reframe', 'medium'));
     issues.push(...matchPatterns(text, DEV_BLOG_BOILERPLATE, 'dev-blog-boilerplate', 'medium'));
     issues.push(...findUnnecessaryHyphenation(text));
 
@@ -2411,10 +3618,10 @@ const AIDetector = (() => {
     // don't insert these into their own writing. Single roleplay marker
     // can be a false positive on Markdown emphasis (filtered to multi-
     // word inner already), so requires ≥2.
-    if (norm.flags.zeroWidth > 0 || norm.flags.homoglyph >= 2) {
+    if (zeroWidthInWord > 0 || norm.flags.homoglyph >= 2) {
       issues.push({
         type: 'normalization-flag',
-        text: `${norm.flags.zeroWidth} zero-width + ${norm.flags.homoglyph} homoglyph swap${norm.flags.homoglyph === 1 ? '' : 's'}`,
+        text: `${zeroWidthInWord} zero-width + ${norm.flags.homoglyph} homoglyph swap${norm.flags.homoglyph === 1 ? '' : 's'}`,
         severity: 'critical',
         suggestion: 'Text contains invisible/lookalike chars typical of AI-humanizer bypass tools. Re-type from your own keyboard.',
       });
@@ -2437,7 +3644,33 @@ const AIDetector = (() => {
     // lead term and the dash — "- **Lingering-attention claims**
     // (`lingering-attention`) — the share-post frame…" is the same definition
     // typography as the bare form. Found by the self-scan (see PROOF.md, #67).
-    const SEPARATOR_DASH_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]*\))(?:[ \t]*(?:\([^)\n]*\)|`[^`\n]+`))?[ \t]*—/gm;
+    // The leading indent is \s minus line terminators: a bare ^\s* under the
+    // m flag rescanned every following blank line from each line start, so a
+    // long run of U+2028/U+2029 (line terminators that \s also matches) took
+    // quadratic time. Every match still ends at the same dash, so the count is
+    // unchanged.
+    const SEPARATOR_DASH_RE = /^[^\S\n\r\u2028\u2029]*(?:[-*+]|\d+[.)])\s+(?:\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]*\))(?:[ \t]*(?:\([^)\n]*\)|`[^`\n]+`))?[ \t]*—/gm;
+    // The same typography in HTML source: an <li> that opens with a
+    // <strong>/<b> lead term or an <a> link of at most five words, then the
+    // dash (#351). A longer bold span is a clause, not a term. Only the
+    // first child of the item counts, so a prose dash later in a list item,
+    // or any dash outside <li>, still counts. `&mdash;` entities are never
+    // counted as em dashes, so they need no carve-out.
+    const SEPARATOR_DASH_HTML_RE = /^[ \t]*<li\b[^>\n]*>[ \t]*(?:<(strong|b)\b[^>\n]*>[ \t]*[^<\s]+(?:[ \t]+[^<\s]+){0,4}[ \t]*<\/\1>|<a\b[^>\n]*>[ \t]*[^<\s]+(?:[ \t]+[^<\s]+){0,4}[ \t]*<\/a>)(?:[ \t]*(?:\([^)\n]*\)|<code\b[^>\n]*>[^<\n]+<\/code>))?[ \t]*—/gim;
+    // Minified or single-line HTML puts several <li> items on one line, and
+    // the regex above is line-anchored. Starting each <li> that directly
+    // follows a closing `>` (`<ul><li>`, `</li> <li>`) on its own line gives
+    // every item the same check; each scan then ends at the next item, so it
+    // stays linear. An `<li>` quoted mid-sentence is not split off, so its dash
+    // still counts; inline code is masked before the count, so an `<li>` quoted
+    // there adds no dash at all. This copy is used only for the count.
+    const LI_AFTER_TAG_RE = /(>[ \t]*)(<li\b)/gi;
+    function countSeparatorDashes(value) {
+      const html = /<li\b/i.test(value) ? value.replace(LI_AFTER_TAG_RE, '$1\n$2') : value;
+      return (value.match(SEPARATOR_DASH_RE) || []).length
+        + (html.match(SEPARATOR_DASH_HTML_RE) || []).length
+        + countVersionHeadingDashes(value);
+    }
 
     // Keep-a-Changelog version headings (`## [3.21.0] — 2026-07-30`) join a
     // label to a value exactly as a list separator does. Deliberately narrow:
@@ -2472,17 +3705,18 @@ const AIDetector = (() => {
     }
 
     // ── Smart-punctuation co-occurrence signature ────────────────────
-    // Curly quotes + em-dash + Oxford comma all present + zero typos
-    // (no double-spaces, no missing apostrophes in common contractions)
-    // is a near-dispositive paste-from-LLM signature: humans typing
-    // directly into a textarea don't produce all four. Standalone any of
-    // these is meaningless — co-occurrence is the signal. Separator-position
-    // dashes are typography and don't corroborate it.
-    {
+    // Curly punctuation + prose em dash + Oxford comma, with no sampled
+    // spacing or common-contraction anomalies,
+    // can also come from house style or editor settings. Keep the existing
+    // narrow shape as a low-priority style check in plain source only.
+    // Rendered Markdown deliberately preserves publication typography.
+    // This finding has no weight or classifier corroborator. Separator-only
+    // dashes do not complete the shape, and the spacing/contraction checks
+    // below are limited heuristics, not proof that a document has no typos.
+    if (sourceMode === 'plain') {
       const hasCurly = /[“”‘’]/.test(text);
       const totalEmDashes = (text.match(/—/g) || []).length;
-      const separatorEmDashes = (text.match(SEPARATOR_DASH_RE) || []).length
-        + countVersionHeadingDashes(text);
+      const separatorEmDashes = countSeparatorDashes(text);
       const hasEmDash = totalEmDashes > separatorEmDashes;
       const oxfordHit = text.match(/\b\w+,\s+\w+,\s+and\s+\w+/g);
       const hasOxford = (oxfordHit?.length || 0) >= 1;
@@ -2493,9 +3727,9 @@ const AIDetector = (() => {
       if (signals >= 4 && wordCount >= 80) {
         issues.push({
           type: 'smart-punct-signature',
-          text: 'curly-quotes + em-dash + Oxford comma + zero typos',
-          severity: 'high',
-          suggestion: 'Smart-punctuation signature consistent with LLM output. Humans typing into textareas rarely produce all four.',
+          text: 'curly punctuation + prose em dash + Oxford comma',
+          severity: 'low',
+          suggestion: 'Check destination style before changing punctuation. Preserve house-style typography; this combination is not evidence of AI authorship.',
         });
       }
     }
@@ -2542,12 +3776,12 @@ const AIDetector = (() => {
     // threshold flag.
     if (wordCount >= 150) {
       const FUNC_WORDS = new Set([
-        'the','a','an','and','or','but','of','to','in','on','at','by','for','with',
-        'from','as','is','was','are','were','be','been','being','have','has','had',
-        'do','does','did','will','would','should','could','may','might','must','can',
-        'this','that','these','those','it','its','they','them','their','there','here',
-        'we','our','us','i','you','your','he','she','his','her','him','not','no','so',
-        'if','then','than','when','where','which','who','what','how','why','because',
+        'the', 'a', 'an', 'and', 'or', 'but', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with',
+        'from', 'as', 'is', 'was', 'are', 'were', 'be', 'been', 'being', 'have', 'has', 'had',
+        'do', 'does', 'did', 'will', 'would', 'should', 'could', 'may', 'might', 'must', 'can',
+        'this', 'that', 'these', 'those', 'it', 'its', 'they', 'them', 'their', 'there', 'here',
+        'we', 'our', 'us', 'i', 'you', 'your', 'he', 'she', 'his', 'her', 'him', 'not', 'no', 'so',
+        'if', 'then', 'than', 'when', 'where', 'which', 'who', 'what', 'how', 'why', 'because',
       ]);
       const seq = tokens.map((t) => FUNC_WORDS.has(t) ? t : '_').filter((_, i, arr) => arr[i] !== '_' || (i > 0 && arr[i - 1] !== '_'));
       if (seq.length >= 50) {
@@ -2688,11 +3922,14 @@ const AIDetector = (() => {
     // Earlier char class `[\s\\]` had a literal backslash and silently
     // missed hashtags after sentence punctuation; an interim `[\s]` fix
     // on origin only caught whitespace-preceded tags.
-    // Code is masked and non-tag `#` forms are subtracted first — see maskCode
-    // and isSocialTag. Without them a changelog paragraph citing six issue
-    // numbers, or a palette listing six hex colours, scored as a tag block.
-    const hashtagMatches = [...maskCode(text).matchAll(/(?:^|\W)#(\w[\w-]*)/g)]
-      .filter((m) => isSocialTag(m[1]));
+    // Code is masked, and non-tag `#` forms and links to a heading are
+    // subtracted first — see maskCode, isSocialTag and ANCHOR_LINK_START.
+    // Without them a changelog paragraph citing six issue numbers, or a
+    // palette listing six hex colours, scored as a tag block.
+    const hashtagText = maskCode(text);
+    const hashtagMatches = [...hashtagText.matchAll(/(?:^|\W)#(\w[\w-]*)/g)]
+      .filter((m) => isSocialTag(m[1])
+        && !ANCHOR_LINK_START.test(hashtagText.slice(Math.max(0, m.index - 12), m.index + 1)));
     if (hashtagMatches.length >= 6) {
       issues.push({
         type: 'hashtag-stuff',
@@ -2792,6 +4029,300 @@ const AIDetector = (() => {
     // (CONTRIBUTING.md: "a signal that fires on most normal prose is not
     // worth adding"). Left as an LLM-judgment rule; see CATEGORIES.md §C.
 
+    // ── Destination-aware hard wrap (#122) ────────────────────────
+    // A run of prose lines hard-wrapped inside the 60-90 column band that
+    // ends mid-clause is an editor wrap, which a literal-newline destination
+    // (GitHub PR/issue bodies, plain-text fields) renders as ragged
+    // mid-sentence breaks. The caller must opt in: with destination unset or
+    // unknown nothing here fires, so unknown-destination layout is never
+    // called defective. The armed scan runs in both source modes and on both
+    // line endings — LF and CRLF each split as one line break, and the
+    // source bytes are never rewritten (sourceMap keeps reported offsets
+    // aligned with the caller's text). Quoted and ignored material already
+    // left `text` above (stripBlockquotes / maskQuotedSpans /
+    // maskIgnoreRegions); maskCode blanks fenced and inline code here, the
+    // same per-check call the hashtag and em-dash checks make. Indented
+    // code, list continuations, headings, tables, thematic breaks, and
+    // explicit hard-break syntax are excluded by line class below, plus the
+    // narrow shape exclusions in every source mode: URI-only lines,
+    // sign-off blocks, YAML front matter (scan-local, same three legs as
+    // initialFrontmatterRange — the rendered pipeline's maskRenderedMarkdown
+    // already blanks it there), and raw HTML blocks (tag-pair skip). Both
+    // shape rules are computed from the scan's own lines inside this armed
+    // block, so no other check's plain-mode masking changes. Style-only:
+    // weight 0, so it changes no score, probability, confidence, or
+    // classification (the paired fixture asserts that directly).
+    if (destination !== null) {
+      // Line endings are not part of the source contract: \r\n and a lone
+      // \r each count as one break, matching the rest of the engine.
+      const scanLines = maskCode(text).split(/\r\n|\r|\n/);
+      const scanCount = scanLines.length;
+      // maskQuotedSpans blanks "…" inside double quotes (keeping only .!?),
+      // so keep the aligned pre-quote-mask lines to recognize quoted ellipses.
+      const unquotedLines = maskedQuotes > 0 ? unquotedText.split(/\r\n|\r|\n/) : null;
+      const lineStarts = [0];
+      const lineBreakRe = /\r\n|\r|\n/g;
+      let lineBreakMatch;
+      while ((lineBreakMatch = lineBreakRe.exec(text)) !== null) {
+        lineStarts.push(lineBreakMatch.index + lineBreakMatch[0].length);
+      }
+
+      // Narrow shape exclusions (#122), computed only when the scan is armed.
+      // Each is a conjunction of cheap line tests, not a document parser:
+      //   URI-only  — the line is nothing but scheme-prefixed tokens. It is
+      //               structure (a link list), and it must flush the run so
+      //               prose cannot read through it.
+      //   sign-off  — a closed opener list at a paragraph start, ending at
+      //               the first blank line, the document end, or eight
+      //               lines, and only when some line in that window carries
+      //               an email address. The contact leg keeps an ordinary
+      //               paragraph ("Thanks again for the review — mail me at
+      //               …") from ever qualifying.
+      //   front matter — line 0 opens with `---`, a closing `---` follows,
+      //               and the first substantive line looks like a YAML
+      //               mapping entry: the same three legs as
+      //               initialFrontmatterRange, so a pair of thematic breaks
+      //               around ordinary prose never qualifies.
+      //   HTML block — a tag alone on its line
+      //               opens a skip to the matching closing tag, capped at
+      //               100 lines; no closer in range means no skip, so an
+      //               unclosed tag fails open to scanning instead of
+      //               swallowing the rest of the document.
+      // Both shape rules run in every source mode (confirmed with the
+      // maintainer): markup lines are not the author's prose either way,
+      // and the finding's own advice — unwrap this paragraph — would
+      // corrupt YAML or read as markup.
+      const isUriOnlyLine = (l) => {
+        const trimmed = l.trim();
+        if (trimmed === '') return false;
+        const tokens = trimmed.split(/\s+/);
+        return tokens.every((token) => /^(?:https?:\/\/|mailto:|www\.)\S+$/i.test(token));
+      };
+      const isParagraphProseLine = (idx) => {
+        if (idx < 0 || idx >= scanCount) return false;
+        const l = scanLines[idx];
+        if (l.trim() === '') return false;
+        if (excludedLines.has(idx)) return false;
+        if (/^\s/.test(l)) return false;
+        if (/^#{1,6}(?:\s|$)/.test(l)) return false;
+        if (/^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(l)) return false;
+        if (l.startsWith('>')) return false;
+        if (/^\|.*\|\s*$/.test(l) || l.includes(' | ')) return false;
+        if (/^(?:-{3,}|\*{3,}|_{3,})[ \t]*$/.test(l)) return false;
+        if (/^\[[^\]]+\]:\s+\S/.test(l)) return false;
+        if (isUriOnlyLine(l)) return false;
+        return true;
+      };
+      const SIGN_OFF = /^[ \t]*(?:best regards|kind regards|warm regards|regards|many thanks|thanks again|cheers|sincerely|yours(?:\s+(?:truly|sincerely|faithfully))?|signed|on behalf of)(?:[,.:;!—–-]?|\s*--*)[ \t]*$/i;
+      const EMAIL = /[\w.+-]+@[\w-]+\.[A-Za-z]{2,}/;
+      const parseHtmlOpenTag = (l) => {
+        const trimmed = l.trim();
+        if (!trimmed.startsWith('<') || !trimmed.endsWith('>') || trimmed.startsWith('</') || trimmed.startsWith('<!--') || trimmed.startsWith('<!') || trimmed.endsWith('/>')) return null;
+        const inner = trimmed.slice(1, -1).trim();
+        const tagMatch = /^([A-Za-z][\w-]*)(?:\s+([\s\S]*))?$/.exec(inner);
+        if (!tagMatch) return null;
+        const tagName = tagMatch[1];
+        const attrs = tagMatch[2];
+        if (!attrs) return tagName.toLowerCase();
+        let inDouble = false;
+        let inSingle = false;
+        for (let idx = 0; idx < attrs.length; idx += 1) {
+          const ch = attrs[idx];
+          if (ch === '"' && !inSingle) inDouble = !inDouble;
+          else if (ch === "'" && !inDouble) inSingle = !inSingle;
+          else if (!inDouble && !inSingle && (ch === '<' || ch === '>')) return null;
+        }
+        if (inDouble || inSingle) return null;
+        return tagName.toLowerCase();
+      };
+      const parseHtmlCloseTag = (l) => {
+        const m = /^<\/([A-Za-z][\w-]*)\s*>\s*$/.exec(l);
+        return m ? m[1].toLowerCase() : null;
+      };
+      const excludedLines = new Set();
+      // Initial YAML front matter, computed here from the scan's own lines
+      // so no other check's plain-mode masking changes. In rendered-markdown
+      // the pipeline's maskRenderedMarkdown already blanked these lines and
+      // this is a no-op; in plain mode it is the only place they are skipped.
+      // Both paths use initialFrontmatterRange's three legs, so they agree
+      // by construction on what counts as front matter.
+      if (scanLines.length >= 3 && /^---[ \t]*$/.test((scanLines[0] || '').replace(/^\uFEFF/, ''))) {
+        let frontClose = -1;
+        for (let j = 1; j < scanLines.length; j += 1) {
+          if (/^---[ \t]*$/.test(scanLines[j])) {
+            frontClose = j;
+            break;
+          }
+        }
+        if (frontClose > 0) {
+          const yamlKey = /^[ \t]*(?:[A-Za-z0-9_.-]+|"[^"\r\n]+"|'[^'\r\n]+')[ \t]*:/;
+          const firstContent = scanLines
+            .slice(1, frontClose)
+            .find((line) => line.trim() && !/^[ \t]*#/.test(line));
+          if (firstContent && yamlKey.test(firstContent)) {
+            for (let k = 0; k <= frontClose; k += 1) excludedLines.add(k);
+          }
+        }
+      }
+      {
+        let openAt = 0;
+        while (openAt < scanCount) {
+          const tag = parseHtmlOpenTag(scanLines[openAt]);
+          if (!tag) {
+            openAt += 1;
+            continue;
+          }
+          let depth = 1;
+          let closeAt = -1;
+          for (let j = openAt + 1; j < scanCount && j - openAt <= 100; j += 1) {
+            const nextOpen = parseHtmlOpenTag(scanLines[j]);
+            if (nextOpen === tag) depth += 1;
+            const nextClose = parseHtmlCloseTag(scanLines[j]);
+            if (nextClose === tag) {
+              depth -= 1;
+              if (depth === 0) {
+                closeAt = j;
+                break;
+              }
+            }
+          }
+          if (closeAt === -1) {
+            openAt += 1;
+            continue;
+          }
+          for (let k = openAt; k <= closeAt; k += 1) excludedLines.add(k);
+          openAt = closeAt + 1;
+        }
+      }
+      for (let i = 0; i < scanCount; i += 1) {
+        if (!SIGN_OFF.test(scanLines[i]) || (i > 0 && scanLines[i - 1].trim() !== '')) {
+          continue;
+        }
+        let end = i;
+        while (end < scanCount && end - i < 8 && scanLines[end].trim() !== '') end += 1;
+        if (scanLines.slice(i, end).some((line) => EMAIL.test(line))) {
+          for (let k = i; k < end; k += 1) excludedLines.add(k);
+        }
+      }
+
+      // Terminal punctuation closes a sentence, so the line is not a wrap;
+      // clause punctuation, a lowercase continuation, or an unpunctuated
+      // letter/digit/closing-bracket/quote ending before another paragraph line
+      // marks a mid-clause break (#574).
+      // Common abbreviations (e.g., i.e., etc.) before a lowercase continuation
+      // do not terminate the sentence.
+      // A sentence-ended line (".", "?", or "!") inside a continuing paragraph
+      // continues the run (#572), provided the run contains mid-clause evidence
+      // (to exclude one-sentence-per-line prose) and either would have fired
+      // under the legacy rules (comma/sentence-end/lowercase) or includes at
+      // least one lowercase-start continuation (to exclude all-capitalized
+      // verse and address blocks). Ellipses always terminate a run.
+      const ellipsisTerminal = /(?:…|\.{3,})[!?)"'”’\]]*$/;
+      const sentenceEnd = /(?:(?<!\.)\.|[!?])[)"'”’\]]*$/;
+      const abbreviationEnd = /\b(?:e\.g\.|i\.e\.|etc\.)[)"'”’\]]*$/i;
+      const clauseEnd = /[,;:—–-]$/;
+      const startsLower = (s) => /^\p{Ll}/u.test(s.trimStart().replace(/^[*_`\[]+/, ''));
+      let runLength = 0;
+      let runStartLine = -1;
+      let runHasMidClause = false;
+      let runAllClauseEnded = false;
+      let runHasLowerContinuation = false;
+      let legacyRunLength = 0;
+      let legacyHasMidClause = false;
+      let runHasMainEquivalent = false;
+      const flushHardWrap = () => {
+        // A run whose every line ends in clause punctuation is a block
+        // written one clause per line — long-line verse, a postal address —
+        // not an editor's column wrap, whose lines land mid-phrase and end
+        // on a bare word. Unwrapping it would destroy the author's lineation
+        // (#570). At least one bare-word line keeps ordinary wrapped prose
+        // firing, and a sentence-ended line (".", "?", or "!") also counts
+        // against the exclusion.
+        if (
+          runLength >= 3 &&
+          runHasMidClause &&
+          !runAllClauseEnded &&
+          (runHasLowerContinuation || runHasMainEquivalent)
+        ) {
+          const runIndex = runStartLine >= 0 && runStartLine < lineStarts.length ? lineStarts[runStartLine] : undefined;
+          issues.push({
+            type: 'hard-wrap-artifact',
+            text: `${runLength} consecutive prose lines hard-wrapped at 60–90 columns`,
+            ...(runIndex !== undefined ? { index: runIndex } : {}),
+            severity: 'low',
+            suggestion: 'Unwrap this paragraph if the destination renders single newlines literally; keep intentional line breaks. Style-only — not evidence of AI authorship.',
+          });
+        }
+        runLength = 0;
+        runStartLine = -1;
+        runHasMidClause = false;
+        runAllClauseEnded = false;
+        runHasLowerContinuation = false;
+        legacyRunLength = 0;
+        legacyHasMidClause = false;
+        runHasMainEquivalent = false;
+      };
+      for (let i = 0; i < scanCount; i += 1) {
+        const line = scanLines[i];
+        let prose = false;
+        if (isParagraphProseLine(i)) {
+          const width = [...line.trimEnd()].length;
+          // Below 60 columns is a short line (poetry, addresses); above 90
+          // is not the narrow band editor wraps land in.
+          if (width >= 60 && width <= 90 && !/(?:[ ]{2,}|\\)$/.test(line)) {
+            prose = true;
+          }
+        }
+        const trimmed = prose ? line.trimEnd() : line;
+        const hasNextLower = i + 1 < scanCount && startsLower(scanLines[i + 1]);
+        const hasNextParagraphLine = i + 1 < scanCount && !blockquoteBreaks.has(i) && isParagraphProseLine(i + 1);
+        const isAbbrev = abbreviationEnd.test(trimmed) && hasNextLower;
+        const isSentenceEnd = sentenceEnd.test(trimmed) && !isAbbrev;
+        const isEllipsis =
+          ellipsisTerminal.test(trimmed) ||
+          (prose &&
+            unquotedLines !== null &&
+            unquotedLines.length === scanCount &&
+            /["”][!?)"'”’\]]*$/.test(trimmed) &&
+            ellipsisTerminal.test(unquotedLines[i].slice(0, trimmed.length)));
+        const isTerminal = isEllipsis || (isSentenceEnd && !hasNextParagraphLine);
+        const unpunctuatedWordOrBracketEnd = /[\p{L}\p{N})\]"'”’`]$/u.test(trimmed);
+        const isLegacyMidClause = (!isSentenceEnd && hasNextLower) || clauseEnd.test(trimmed);
+        const isMidClause =
+          isLegacyMidClause ||
+          (!isSentenceEnd && !isTerminal && hasNextParagraphLine && unpunctuatedWordOrBracketEnd);
+        const qualifiesLegacy =
+          prose &&
+          !isTerminal &&
+          (isLegacyMidClause || (isSentenceEnd && hasNextParagraphLine));
+        const qualifies =
+          qualifiesLegacy ||
+          (prose && !isTerminal && isMidClause);
+        if (qualifies) {
+          if (runLength === 0) {
+            runStartLine = i;
+            runAllClauseEnded = true;
+          }
+          if ((hasNextLower && hasNextParagraphLine) || (runLength > 0 && startsLower(scanLines[i]))) {
+            runHasLowerContinuation = true;
+          }
+          if (qualifiesLegacy) {
+            legacyRunLength += 1;
+            if (isLegacyMidClause) legacyHasMidClause = true;
+            if (legacyRunLength >= 3 && legacyHasMidClause) runHasMainEquivalent = true;
+          } else {
+            legacyRunLength = 0;
+            legacyHasMidClause = false;
+          }
+          if (isMidClause) runHasMidClause = true;
+          if (!clauseEnd.test(trimmed)) runAllClauseEnded = false;
+          runLength += 1;
+          if (blockquoteBreaks.has(i)) flushHardWrap();
+        } else flushHardWrap();
+      }
+      flushHardWrap();
+    }
+
     // Confidence calibration is only flagged when it stacks (3+ instances).
     // Gating happens pre-dedup on raw match count, since that signals actual
     // stacking, not just vocabulary use.
@@ -2806,9 +4337,15 @@ const AIDetector = (() => {
     // "**Bold lead** — full sentence" outside a list is itself an AI tell
     // and still counts, as does a mid-sentence "**bold** — like this"
     // splice. Em dash only — the `--` substitute is never carved out.
-    const rawEmDashCount = (text.match(/—|(?<=\s)--(?=\s|$)|(?<=^|\s)--(?=\s)/gm) || []).length;
-    const separatorDashCount = (text.match(SEPARATOR_DASH_RE) || []).length
-      + countVersionHeadingDashes(text);
+    // Dashes inside fenced and inline code do not count (see maskCode): a
+    // `--` in a shell command such as `git checkout -- file` is an argument
+    // separator, and a dash inside a quoted sample is not the author's
+    // punctuation. The `--` boundaries are read from the original text, since
+    // masked code turns into spaces and would make `8000`--`8080` look spaced.
+    const emDashText = maskCode(text);
+    const rawEmDashCount = [...text.matchAll(/—|(?<=\s)--(?=\s|$)|(?<=^|\s)--(?=\s)/gm)]
+      .filter((m) => emDashText[m.index] !== ' ').length;
+    const separatorDashCount = countSeparatorDashes(emDashText);
     const emDashCount = rawEmDashCount - separatorDashCount;
     const emDashRate = emDashCount / (wordCount / 1000);
     if (emDashRate > 1) {
@@ -2821,8 +4358,15 @@ const AIDetector = (() => {
     }
 
     // ── 23. Sentence length uniformity ───────────────────────────
-    if (sentences.length >= 5) {
-      const lengths = sentences.map(s => countWords(s));
+    // Glossary entries ("**Term:** gloss", "- **Term** — gloss"; three or
+    // more distinct terms, wrapped lines included) are glossary typography: their lengths are parallel by convention, so
+    // they say nothing about prose rhythm. They leave the sample here and
+    // nowhere else; the five-sentence gate and the 0.25 threshold stay as
+    // they are, so prose around a glossary is still measured (#351).
+    const glosslessText = withoutGlossaryEntries(text);
+    const rhythmSentences = glosslessText === null ? sentences : getSentences(glosslessText);
+    if (rhythmSentences.length >= 5) {
+      const lengths = rhythmSentences.map(s => countWords(s));
       const avg = lengths.reduce((a, b) => a + b, 0) / lengths.length;
       const variance = lengths.reduce((sum, l) => sum + Math.pow(l - avg, 2), 0) / lengths.length;
       const stdDev = Math.sqrt(variance);
@@ -2839,12 +4383,17 @@ const AIDetector = (() => {
     }
 
     // ── Type-token ratio (stylometric — vocabulary diversity) ────
-    // TTR = distinct word types / total tokens. Human prose at 200+
-    // words typically sits around 0.50–0.65 for English; AI prose
-    // tends flatter (0.55–0.75 looks normal, but the lower end of the
-    // *too-flat* tail at >=200 words is where the signal lives — too
-    // FEW unique words for the length). This is the simplest of the
-    // four stylometric signals identified in the May 2026 detection-
+    // TTR = distinct word types / total tokens, taken over each 200-token
+    // window and averaged (movingAverageTTR). Whole-text TTR falls with
+    // length whoever wrote the text: on the human documents in corpus/ its
+    // median is 0.63 at 200 tokens, 0.37 at 2,000 and 0.28 at 6,000, so a
+    // fixed threshold on it flagged every 6,000-word public-domain slice.
+    // The windowed median stays between 0.62 and 0.64 at every length.
+    // Within a window, human prose typically sits around 0.50–0.65 for
+    // English; AI prose tends flatter (0.55–0.75 looks normal, but the
+    // lower end of the *too-flat* tail at >=200 words is where the signal
+    // lives — too FEW unique words for the length). This is the simplest
+    // of the four stylometric signals identified in the May 2026 detection-
     // research review: no POS tagger required, no model, pure JS.
     //
     // Threshold tuning: flag only when the sample is large enough
@@ -2860,14 +4409,13 @@ const AIDetector = (() => {
     // three). POS-bigram log-odds and function-word z-scores are
     // still TODO.
     if (tokens.length >= 200) {
-      const unique = new Set(tokens).size;
-      const ttr = unique / tokens.length;
-      if (ttr < 0.4) {
+      const diversity = movingAverageTTR(tokens, 200);
+      if (diversity < 0.4) {
         issues.push({
           type: 'low-ttr',
-          text: `Vocabulary diversity ${(ttr * 100).toFixed(1)}% (${unique} unique / ${tokens.length} tokens)`,
+          text: `Vocabulary diversity ${(diversity * 100).toFixed(1)}% (distinct words per 200-token window, ${tokens.length} tokens)`,
           severity: 'low',
-          suggestion: 'Text reuses a narrow word set. Vary nouns and verbs deliberately, or check if the topic genuinely warrants the repetition.',
+          suggestion: 'Check whether a passage repeats an idea without adding detail. Keep precise terms. Limited vocabulary alone cannot establish authorship, especially in second-language writing.',
         });
       }
     }
@@ -2888,11 +4436,15 @@ const AIDetector = (() => {
     }
 
     // ── 25. Bold overuse ─────────────────────────────────────────
-    const boldMatches = text.match(/\*\*[^*]+\*\*/g) || [];
-    if (boldMatches.length > 3) {
+    // A glossary's bold lead terms are its layout, not emphasis, and do not
+    // count; see glossaryLeadStarts() for the one accepted shape (#351).
+    const boldMatches = [...text.matchAll(/\*\*[^*]+\*\*/g)];
+    const leads = glossaryLeadStarts(inputText, text);
+    const boldCount = boldMatches.filter((m) => !leads.has(m.index)).length;
+    if (boldCount > 3) {
       issues.push({
         type: 'formatting',
-        text: `${boldMatches.length} bold phrases`,
+        text: `${boldCount} bold phrases`,
         severity: 'medium',
         suggestion: 'Strip bold from most; restructure to lead with key info',
       });
@@ -2935,7 +4487,7 @@ const AIDetector = (() => {
     // merge adjacent flagged sentences into contiguous regions for UI
     // highlighting. Borrowed from GPTZero's sentence-highlighting model
     // — gives users "this paragraph is AI" rather than scattered hits.
-    const regions = buildSentenceRegions(text, deduped, sourceMode === 'rendered-markdown');
+    const regions = buildSentenceRegions(text, deduped, highlightAt);
 
     // Stats derived from the same deduped list so tier counts + patternCount
     // sum to `deduped.length`. Previously patternCount subtracted
@@ -2967,7 +4519,7 @@ const AIDetector = (() => {
       score: normalizedScore,
       issues: deduped,
       regions,
-      normFlags: norm.flags,
+      normFlags: { ...norm.flags, zeroWidth: zeroWidthInWord },
       wordCount,
       denseAIVocab,
     });
@@ -2994,6 +4546,8 @@ const AIDetector = (() => {
         contextModeFallback,
         sourceMode,
         sourceModeFallback,
+        destination,
+        destinationFallback,
         maskedFrontmatter,
         maskedHtmlComments,
         ignoredRegions,
@@ -3059,7 +4613,7 @@ const AIDetector = (() => {
     return spans;
   }
 
-  function buildSentenceRegions(text, issues, trimBoundaryWhitespace = false) {
+  function buildSentenceRegions(text, issues, highlightAt = null) {
     // Split text into sentences with source offsets preserved so the UI
     // can highlight spans accurately. Sentence boundaries are coarse
     // (.!?) — fine for highlighting, not for linguistic correctness.
@@ -3068,15 +4622,14 @@ const AIDetector = (() => {
       const raw = text.slice(spanStart, spanEnd);
       const sentenceText = raw.trim();
       if (sentenceText.length < 4) continue;
-      let start = spanStart;
-      let end = spanEnd;
-      if (trimBoundaryWhitespace) {
-        // trimStart/trimEnd, not `\s*$`: that regex retries from every
-        // position of a leading whitespace run and was quadratic on a span
-        // that began with a masked comment block (#235).
-        start += raw.length - raw.trimStart().length;
-        end -= raw.length - raw.trimEnd().length;
-      }
+      // Trim boundary whitespace in both source modes, so a highlight starts
+      // at its sentence rather than at the separators, stripped blockquote
+      // lines or masked regions before it (avoid-ai-writing-mcp #16).
+      // trimStart/trimEnd, not `\s*$`: that regex retries from every
+      // position of a leading whitespace run and was quadratic on a span
+      // that began with a masked comment block (#235).
+      const start = spanStart + raw.length - raw.trimStart().length;
+      const end = spanEnd - (raw.length - raw.trimEnd().length);
       sentences.push({ start, end, text: sentenceText });
     }
     if (sentences.length === 0) return [];
@@ -3095,6 +4648,7 @@ const AIDetector = (() => {
       'cross-para-burstiness',
       'fnword-trigram-entropy',
       'smart-punct-signature',
+      'hard-wrap-artifact',
       'normalization-flag',
       'uniformity',
       'em-dash',
@@ -3114,9 +4668,31 @@ const AIDetector = (() => {
       if (NON_HIGHLIGHT_TYPES.has(issue.type)) continue;
       if ((ISSUE_WEIGHTS[issue.type] ?? 2) === 0) continue;
       const needle = issue.text.toLowerCase();
+      // A gated finding highlights only the positions that passed its gate.
+      // A text search would also hit exempted matches of the same short
+      // string ("is not simply X, but Y").
+      const fixed = highlightAt && highlightAt.get(issue);
+      if (fixed) {
+        for (const at of fixed) {
+          for (let i = 0; i < sentences.length; i++) {
+            if (at >= sentences[i].start && at < sentences[i].end) {
+              hits[i].count++;
+              hits[i].weight += ISSUE_WEIGHTS[issue.type] ?? 2;
+              break;
+            }
+          }
+        }
+        continue;
+      }
       let idx = 0;
       let matched = false;
       while ((idx = lowerText.indexOf(needle, idx)) !== -1) {
+        // Deduplicated verb issues must not highlight skipped noun matches.
+        // Reuse the same predicate and retain all qualifying verb locations.
+        if (issue.type === 'tier1-clarity' && needle === 'features' && featuresIsNoun(text, idx)) {
+          idx += needle.length;
+          continue;
+        }
         matched = true;
         for (let i = 0; i < sentences.length; i++) {
           if (idx >= sentences[i].start && idx < sentences[i].end) {
@@ -3204,13 +4780,12 @@ const AIDetector = (() => {
       (hasReasoning && hasChatbot ? 1 : 0) +
       (denseAIVocab ? 1 : 0);
 
-    // Weak (stylometric) corroborators — suggestive on their own,
-    // dispositive in combination. Smart-punct-signature matches
-    // Word-edited human prose so doesn't count without other support.
+    // Weak stylometric corroborators. The style-only smart-punct finding
+    // must not alter classification, probabilities, or confidence even when
+    // other findings already put the score near a classification boundary.
     const stylometricHits = ['punct-distribution', 'cross-para-burstiness', 'fnword-trigram-entropy']
       .filter((t) => issues.some((i) => i.type === t)).length;
-    const hasSmartPunct = issues.some((i) => i.type === 'smart-punct-signature');
-    const weakCorrob = (stylometricHits >= 2 ? 1 : 0) + (hasSmartPunct ? 1 : 0);
+    const weakCorrob = stylometricHits >= 2 ? 1 : 0;
 
     // Thresholds:
     //   score < 15 with no strong → HUMAN_ONLY
@@ -3283,7 +4858,9 @@ const AIDetector = (() => {
   function deduplicateIssues(issues) {
     const seen = new Set();
     return issues.filter(issue => {
-      const key = `${issue.type}:${issue.text.toLowerCase()}`;
+      const key = issue.type === 'hard-wrap-artifact' && Number.isInteger(issue.index)
+        ? `${issue.type}:${issue.index}`
+        : `${issue.type}:${issue.text.toLowerCase()}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -3311,6 +4888,7 @@ const AIDetector = (() => {
     'lets-construction': '"Let\'s" opener',
     'reasoning-artifact': 'Reasoning artifact',
     'significance-inflation': 'Significance inflation',
+    'role-inflation': 'Role inflation',
     'vague-attribution': 'Vague attribution',
     'hollow-intensifier': 'Hollow intensifier',
     // Keep the public type stable for API consumers; the user-facing name now
@@ -3355,7 +4933,123 @@ const AIDetector = (() => {
     'negation-chain': 'Negation chain',
     'negative-parallelism': 'Negative parallelism',
     'dev-blog-boilerplate': 'Dev-blog boilerplate',
+    'hard-wrap-artifact': 'Hard-wrapped prose run',
+    'tradeoff-free-promise': 'Tradeoff-free promise',
+    'trailing-significance-participle': 'Trailing significance participle',
+    'less-more-reframe': '"Less like X, more like Y" reframe',
   };
+
+  // The pattern tables as plain data, keyed by issue type, for tooling that
+  // re-emits them in another format (scripts/build-vale.js generates the Vale
+  // style in `vale/` from this). Regexes are `{ source, flags }` strings, not
+  // the live objects, so no `lastIndex` state is shared. A `gate` names logic
+  // analyzeText applies on top of the table, so the table alone does not
+  // reproduce a gated finding. Function fields (the `features` noun check,
+  // computed hyphenation fixes) cannot be data: they become a `gate` note or
+  // are left out. Not used by analyzeText. Bump `schemaVersion` on a change
+  // to this shape, not on a change to the patterns.
+  const PATTERN_TABLES = (() => {
+    const re = (r) => ({ source: r.source, flags: r.flags });
+    const list = (patterns) => patterns.map(re);
+    const freeze = (value) => {
+      if (value && typeof value === 'object') {
+        for (const v of Object.values(value)) freeze(v);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    const NP_GATE = 'Reported only when another negative-parallelism frame starts within two sentences in the same paragraph.';
+    const NP_MINIMIZER_GATE = 'Reported only when another negative-parallelism frame starts within two sentences in the same paragraph, or when the text holds two or more minimizers.';
+    return freeze({
+      schemaVersion: '0.1.0',
+      types: {
+        'tier1': {
+          words: Object.entries(TIER1).map(([word, replace]) => ({ word, replace })),
+          patterns: TIER1_PHRASES.filter((p) => !p.clarity).map((p) => ({ ...re(p.pattern), replace: p.replace })),
+          gate: "`words` match whole lowercase tokens split on [\\w'-]+, so hyphenated and possessive forms do not count. The `technical` context skips TECHNICAL_EXEMPT terms.",
+        },
+        'tier1-clarity': {
+          patterns: TIER1_PHRASES.filter((p) => p.clarity).map((p) => ({
+            ...re(p.pattern),
+            replace: p.replace,
+            ...(p.skip ? { gate: 'Skipped where "features" reads as a noun (featuresIsNoun).' } : {}),
+          })),
+        },
+        'tier2': {
+          words: Object.entries(TIER2).map(([word, replace]) => ({ word, replace })),
+          patterns: TIER2_CONDITIONAL.map((c) => ({ ...re(c.pattern), word: c.word, replace: c.suggestion })),
+          gate: 'Reported only when two or more distinct listed words share a paragraph. The `technical` context skips TECHNICAL_EXEMPT terms.',
+        },
+        'tier3': {
+          words: [...TIER3],
+          gate: 'Reported only at max(3, floor(words * 0.03)) uses of one word; hyphenated words also match their dashless form.',
+        },
+        'tier3-phrase': {
+          patterns: list(TIER3_PHRASES),
+          gate: 'Reported only at the second non-overlapping use of one phrase.',
+        },
+        'tier3-phrase-cluster': {
+          patterns: list(TIER3_PHRASES),
+          gate: 'Reported only when three or more distinct phrases appear.',
+        },
+        'transition': { patterns: list(TRANSITIONS) },
+        'chatbot': { patterns: list(CHATBOT_ARTIFACTS) },
+        'sycophantic': { patterns: list(SYCOPHANTIC) },
+        'filler': { patterns: list(FILLERS) },
+        'generic-conclusion': { patterns: list(GENERIC_CONCLUSIONS) },
+        'lets-construction': { patterns: list(LETS_PATTERNS) },
+        'reasoning-artifact': { patterns: list(REASONING_ARTIFACTS) },
+        'significance-inflation': { patterns: list(SIGNIFICANCE_INFLATION) },
+        'role-inflation': { patterns: list(ROLE_INFLATION) },
+        'vague-attribution': { patterns: list(VAGUE_ATTRIBUTIONS) },
+        'hollow-intensifier': { patterns: list(HOLLOW_INTENSIFIERS) },
+        'emotional-flatline': { patterns: list(EMOTIONAL_FLATLINE) },
+        'lingering-attention': { patterns: list(LINGERING_ATTENTION) },
+        'novelty-inflation': { patterns: list(NOVELTY_INFLATION) },
+        'cutoff-disclaimer': { patterns: list(CUTOFF_DISCLAIMERS) },
+        'ai-placeholder': { patterns: list(AI_PLACEHOLDERS) },
+        'ai-citation-markup': { patterns: list(AI_CITATION_MARKUP) },
+        'ai-utm-source': { patterns: list(AI_UTM_SOURCE) },
+        'template-phrase': { patterns: list(TEMPLATE_PHRASES) },
+        'false-concession': { patterns: list(FALSE_CONCESSION) },
+        'rhetorical-question': { patterns: list(RHETORICAL_QUESTIONS) },
+        'hedge-stack': { patterns: list(HEDGE_STACK) },
+        'future-narrative': { patterns: list(FUTURE_NARRATIVE) },
+        'real-actual-inflation': { patterns: list(REAL_ACTUAL_INFLATION) },
+        'social-cta-closer': { patterns: list(SOCIAL_CTA_CLOSER) },
+        'performed-insight': { patterns: list([...PERFORMED_INSIGHT, ...STAGED_DISCOVERY]) },
+        'negation-chain': { patterns: list(NEGATION_CHAIN) },
+        'negative-parallelism': {
+          patterns: [
+            ...list(NEGATIVE_PARALLELISM_REVEAL),
+            ...NEGATIVE_PARALLELISM_MINIMIZER.map((r) => ({ ...re(r), gate: NP_MINIMIZER_GATE })),
+            ...NEGATIVE_PARALLELISM_CONTRAST.map((r) => ({ ...re(r), gate: NP_GATE })),
+          ],
+        },
+        'tradeoff-free-promise': { patterns: list(TRADEOFF_FREE_PROMISE) },
+        'trailing-significance-participle': { patterns: list(TRAILING_SIGNIFICANCE_PARTICIPLE) },
+        'less-more-reframe': { patterns: list(LESS_MORE_REFRAME) },
+        'dev-blog-boilerplate': { patterns: list(DEV_BLOG_BOILERPLATE) },
+        'unnecessary-hyphenation': {
+          patterns: UNNECESSARY_HYPHENATION.map((e) => ({
+            ...re(e.pattern),
+            ...(typeof e.suggestion === 'string' ? { replace: e.suggestion } : {}),
+          })),
+          gate: 'Runs on text with file paths, package names and code identifiers masked (maskHyphenationProtected).',
+        },
+        'formulaic-opener': { patterns: list(FORMULAIC_OPENERS) },
+        'speculative-opener': { patterns: list(SPECULATIVE_OPENERS) },
+        'launch-intro': { patterns: list(LAUNCH_INTROS) },
+        'crowd-contrast': { patterns: list(CROWD_CONTRAST) },
+        'fake-casual-prop': { patterns: list(FAKE_CASUAL_PROPS) },
+        'parenthetical-hedge': { patterns: list(PARENTHETICAL_HEDGE) },
+        'confidence-calibration': {
+          patterns: list(CONFIDENCE_CALIBRATION),
+          gate: 'Reported only when three or more matches occur in one text.',
+        },
+      },
+    });
+  })();
 
   return {
     analyzeText,
@@ -3364,6 +5058,10 @@ const AIDetector = (() => {
     getColor,
     SEVERITY_LABELS,
     TYPE_LABELS,
+    CONTEXT_MODES,
+    SOURCE_MODES,
+    DESTINATIONS,
+    PATTERN_TABLES,
   };
 })();
 

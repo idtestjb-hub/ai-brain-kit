@@ -27,12 +27,12 @@ Detailed reference files (progressive disclosure — consult as directed by the 
 
 Trace capture and performance profiling:
 
-- **Local models (Power BI Desktop):** Use the Tabular Editor CLI `te query` (see the [`te-cli` skill](../../../tabular-editor/skills/te-cli/)) first; as an alternative, the [`connect-pbid` skill](../../../pbi-desktop/skills/connect-pbid/) covers FE/SE timing (`performance-profiling.md`) and intermediate result inspection (`evaluateandlog-debugging.md`).
-- **Remote models (Fabric Service / XMLA):** Run DAX with the Tabular Editor CLI `te query` (`-s <workspace> -d <model>`) against the workspace XMLA endpoint; see the [`te-cli` skill](../../../tabular-editor/skills/te-cli/) (tabular-editor plugin).
+- **Local models (Power BI Desktop):** Use the Tabular Editor CLI `te query` (see the [`te-cli` skill](https://github.com/data-goblin/power-bi-agentic-development/tree/144c6d509ffaa9a674ecdaaa7144563fb38cdddd/plugins/tabular-editor/skills/te-cli)) first; as an alternative, the [`connect-pbid` skill](https://github.com/data-goblin/power-bi-agentic-development/tree/144c6d509ffaa9a674ecdaaa7144563fb38cdddd/plugins/pbi-desktop/skills/connect-pbid) covers FE/SE timing (`performance-profiling.md`) and intermediate result inspection (`evaluateandlog-debugging.md`).
+- **Remote models (Fabric Service / XMLA):** Run DAX with the Tabular Editor CLI `te query` (`-s <workspace> -d <model>`) against the workspace XMLA endpoint; see the [`te-cli` skill](https://github.com/data-goblin/power-bi-agentic-development/tree/144c6d509ffaa9a674ecdaaa7144563fb38cdddd/plugins/tabular-editor/skills/te-cli) (tabular-editor plugin).
 - **Power BI Modeling MCP:** also available for trace and query if you prefer an MCP tool; reach for it after the options above.
 
 ## Related Skills
 
-- [`semantic-model`](../semantic-model/) — Model design, build, and auditing including DAX anti-patterns and best practices
-- [`connect-pbid` (pbi-desktop plugin)](../../../pbi-desktop/skills/connect-pbid/) — Trace capture, performance profiling, EVALUATEANDLOG debugging
-- [`lineage-analysis`](../lineage-analysis/) — Impact analysis before model changes
+- [`semantic-model`](https://github.com/data-goblin/power-bi-agentic-development/tree/144c6d509ffaa9a674ecdaaa7144563fb38cdddd/plugins/semantic-models/skills/semantic-model) — Model design, build, and auditing including DAX anti-patterns and best practices
+- [`connect-pbid` (pbi-desktop plugin)](https://github.com/data-goblin/power-bi-agentic-development/tree/144c6d509ffaa9a674ecdaaa7144563fb38cdddd/plugins/pbi-desktop/skills/connect-pbid) — Trace capture, performance profiling, EVALUATEANDLOG debugging
+- [`lineage-analysis`](https://github.com/data-goblin/power-bi-agentic-development/tree/144c6d509ffaa9a674ecdaaa7144563fb38cdddd/plugins/semantic-models/skills/lineage-analysis) — Impact analysis before model changes

@@ -1,3 +1,5 @@
 # Windows batch files need CRLF; scripts for macOS need LF.
 *.cmd text eol=crlf
 *.py text eol=lf
+# Skills are checked against stored hashes: keep LF on every system.
+skills/** text=auto eol=lf

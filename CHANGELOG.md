@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.3 (2027-01-01)
+
+- **Safer diagrams:** `diagram-design` refuses damaged or hostile diagram files with a clear error instead of hanging, and an SVG export no longer overwrites its source file.
+- **Newer skills:** `ui-ux-pro-max` (version of 29 December 2026) and `avoid-ai-writing` (30 December 2026).
+- `usage-report` knows the prices of the newest models, and the price of cached input for Fable 5.1 is corrected.
+- **No more dead links in the skills.** Links in `dax`, `line-art-animation` and `avoid-ai-writing` that went to files outside the kit now open the original repo. The build stops if a skill links to a file that is not there.
+- Cloning the kit with git on Windows no longer changes the line ends of the skills, which made one of the `ui-ux-pro-max` tests fail. The ZIP was not affected.
+- **To update:** run `tools\install.ps1` from the new kit as usual. A skill you already have is left as it is. To get the newer version of one you never changed, delete its folder in `~/.claude/skills` on the first machine, then run `install-skills.ps1 -Name <skill>` from the new kit.
+- There is no 1.5.2; its changes are in this version.
+
 ## 1.5.1 (2027-01-01)
 
 - **New skill `ui-playbook`:** how to design a screen from the question it answers, interaction patterns that have been tried, a test list with known traps, and working samples: a building you can turn and split, a meeting you can drag to another time, a full-screen button for tables, and a React 19 starter.

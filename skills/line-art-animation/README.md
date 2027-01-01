@@ -5,11 +5,11 @@ ink-on-paper figures that walk, ride and react, in scenes that run from day to n
 Everything is drawn live in SVG, so it stays sharp at any size and responds to the
 pointer.
 
-![A Japanese street drawn in line art, going from late afternoon to night](media/village.gif)
+![A Japanese street drawn in line art, going from late afternoon to night](https://github.com/JDhruv14/line-art-animation/raw/c43d698913cf0ad44f984c7ae14c5348010594d3/media/village.gif)
 
 | Day | Night |
 |---|---|
-| ![The village at midday](media/day.png) | ![The village at night with lit windows](media/night.png) |
+| ![The village at midday](https://github.com/JDhruv14/line-art-animation/raw/c43d698913cf0ad44f984c7ae14c5348010594d3/media/day.png) | ![The village at night with lit windows](https://github.com/JDhruv14/line-art-animation/raw/c43d698913cf0ad44f984c7ae14c5348010594d3/media/night.png) |
 
 ## What's in the repo
 
@@ -59,7 +59,7 @@ npm run build
 
 ## The library in brief
 
-![The walker example: a man with a briefcase and a red scarf walking past a lamp post](media/walker.gif)
+![The walker example: a man with a briefcase and a red scarf walking past a lamp post](https://github.com/JDhruv14/line-art-animation/raw/c43d698913cf0ad44f984c7ae14c5348010594d3/media/walker.gif)
 
 Figures are drawn in their own space, about 95 units tall with feet on y = 120, and placed
 into a scene with a transform. Limbs are two open pen strokes around a curve through the
